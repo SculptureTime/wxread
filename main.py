@@ -1,11 +1,13 @@
 # main.py 主逻辑：包括字段拼接、模拟请求
 import json
+import os
 import time
 import random
 import logging
 import hashlib
 import requests
 import urllib.parse
+from cookie_state import CookieState
 from push import push
 from log_utils import setup_logging
 from config import (
@@ -44,6 +46,7 @@ SECONDS_PER_ROUND = 30
 CHECK_EVERY = 5
 MAX_ROUNDS = 240
 READ_FAIL_LIMIT = 3
+COOKIE_STATE = CookieState(os.getenv('WXREAD_COOKIE_STATE_FILE'), cookies)
 
 
 def encode_data(data):
@@ -66,8 +69,8 @@ def cal_hash(input_string):
     return hex(_7032f5 + _cc1055)[2:].lower()
 
 
-def get_wr_skey():
-    """刷新cookie密钥"""
+def renew_session():
+    """Accept normal server-issued cookie updates; never bypass login rejection."""
     for cookie_data in COOKIE_DATA_VARIANTS:
         try:
             response = requests.post(
@@ -76,18 +79,24 @@ def get_wr_skey():
                 cookies=cookies,
                 data=json.dumps(cookie_data, separators=(',', ':')),
                 timeout=REQUEST_TIMEOUT,
+                allow_redirects=False,
             )
-
-            if 'wr_skey' in response.cookies:
-                return response.cookies['wr_skey'][:8]
-            else:
-                continue
+            if response.status_code in (401, 403):
+                logging.warning("续期接口拒绝登录，停止续期尝试。")
+                return False
+            if COOKIE_STATE.accept_renewal(response):
+                return True
         except requests.RequestException as exc:
-            logging.warning(f"refresh_cookie 请求失败，payload={cookie_data}，原因：{exc}")
-            continue
+            logging.warning("续期网络请求失败：%s", type(exc).__name__)
+    return False
 
 
-    return None
+def stop_login_expired():
+    COOKIE_STATE.invalidate()
+    message = "微信读书登录已被拒绝，请重新登录并更新 WXREAD_CURL_BASH。"
+    logging.error(message)
+    push(message, PUSH_METHOD, is_success=False)
+    raise RuntimeError(message)
 
 
 def fix_no_synckey():
@@ -103,14 +112,11 @@ def fix_no_synckey():
 
 def refresh_cookie(strict=True):
     logging.info("刷新 cookie")
-    new_skey = get_wr_skey()
-    if new_skey:
-        cookies['wr_skey'] = new_skey
-        logging.info(f"密钥刷新成功，新密钥：{new_skey[:2]}***")
-        logging.info("重新本次阅读。")
+    if renew_session():
+        logging.info("Cookie 续期成功。")
         return True
 
-    ERROR_CODE = "无法获取新密钥，当前登录状态可能已失效，终止运行。"
+    ERROR_CODE = "未取得有效续期凭证（可能是网络或登录问题），终止运行。"
     if strict:
         logging.error(ERROR_CODE)
         push(ERROR_CODE, PUSH_METHOD, is_success=False)
@@ -135,6 +141,8 @@ def acquire_today_seconds():
 
 def main():
     refresh_print = setup_logging()
+
+    COOKIE_STATE.load()
 
     # renewal 失败不等于当前阅读会话已失效；启动时刷新失败也继续尝试阅读。
     refresh_cookie(strict=False)
@@ -222,6 +230,9 @@ def main():
             push(ERROR_CODE, PUSH_METHOD, is_success=False)
             raise RuntimeError(ERROR_CODE) from exc
 
+        if response.status_code in (401, 403):
+            stop_login_expired()
+
         try:
             resData = response.json()
         except ValueError as exc:
@@ -230,9 +241,14 @@ def main():
             push(ERROR_CODE, PUSH_METHOD, is_success=False)
             raise RuntimeError(ERROR_CODE) from exc
 
-        logging.debug("response: %s", resData)
+        if not isinstance(resData, dict):
+            message = "read 接口返回非对象 JSON，终止运行。"
+            logging.error(message)
+            push(message, PUSH_METHOD, is_success=False)
+            raise RuntimeError(message)
+        logging.debug("response status: %s", response.status_code)
 
-        if 'succ' in resData:
+        if response.ok and resData.get('succ') == 1:
             if 'synckey' in resData:
                 synckey_repair_attempts = 0
                 read_fail_attempts = 0
@@ -290,24 +306,17 @@ def main():
                 err_msg,
             )
 
-            if err_code in AUTH_ERROR_CODES:
-                logging.warning("检测到登录/鉴权异常，尝试刷新 cookie...")
-            else:
-                logging.warning("未识别为已知鉴权错误，保留现有刷新流程尝试恢复...")
+            if str(err_code) in {str(code) for code in AUTH_ERROR_CODES}:
+                stop_login_expired()
 
-            # 固定书籍时，连续失败说明当前书读不了，报错退出；默认逻辑保持原来的重试行为
-            if PIN_BOOK:
-                read_fail_attempts += 1
-                if read_fail_attempts >= READ_FAIL_LIMIT:
-                    ERROR_CODE = (
-                        f"已固定书籍，但连续 {READ_FAIL_LIMIT} 次阅读失败"
-                        f"（errCode={err_code}，errMsg={err_msg}），终止运行。"
-                    )
-                    logging.error(ERROR_CODE)
-                    push(ERROR_CODE, PUSH_METHOD, is_success=False)
-                    raise RuntimeError(ERROR_CODE)
-
-            refresh_cookie()
+            # Unknown failures are not evidence of expired credentials.
+            read_fail_attempts += 1
+            if read_fail_attempts >= READ_FAIL_LIMIT:
+                message = f"连续 {READ_FAIL_LIMIT} 次阅读失败，终止运行（errCode={err_code}）。"
+                logging.error(message)
+                push(message, PUSH_METHOD, is_success=False)
+                raise RuntimeError(message)
+            time.sleep(SYNCKEY_REPAIR_DELAY)
 
     done_rounds = index - 1
     final_today = None
