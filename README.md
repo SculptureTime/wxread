@@ -14,8 +14,13 @@ volumes:
   - ./wxread-state:/state
 ```
 
-请将宿主机状态目录放在仓库之外，限制访问权限。Windows 请自行设置文件 ACL。不要提交状态文件、上传 artifact 或保存到 GitHub Actions cache。
-- GitHub 托管 Actions 默认没有持久化磁盘，因此本分支仅改进单次执行的 Cookie 处理和失败检测，不承诺跨次执行续期。自托管 runner 可以配置私有持久目录。
+请将宿主机状态目录放在仓库之外，限制访问权限。Windows 请自行设置文件 ACL。不要提交状态文件、上传 artifact 或保存到 GitHub Actions cache。托管模式使用下述 Secrets 方案。
+- GitHub 托管 Actions：可选使用 GitHub Actions Secrets 跨次保存会话。请先审查本分支的代码和工作流；默认不启用持久化。
+  1. 在 GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens 新建令牌，Resource owner 选择自己的账号，Repository access 仅选择本仓库，Repository permissions 中仅授予 Secrets: Read and write（Metadata 自动只读），设置有效期。
+  2. 在本仓库 Settings → Secrets and variables → Actions → Repository secrets 中添加 `WXREAD_SECRET_TOKEN`（上述令牌）及原有 `WXREAD_CURL_BASH`。不要把令牌或 Cookie 发给他人。
+  3. `WXREAD_SESSION_STATE` 由工作流自动创建或更新，不需要手动填写。工作流只在独立保存步骤使用令牌，不把令牌传给阅读脚本。
+  4. 令牌过期、被撤销或权限不足时持久化步骤会失败，需要更新令牌。平台明确拒绝登录后仍需重新登录、更新初始配置。
+  5. 定时触发仅从默认分支运行；在测试分支验证后由仓库所有者决定是否合并。不要自动合并上游更新；拥有仓库写权限的代码可能访问 Actions Secrets。
 - 服务端撤销登录或凭证强制到期时，仍必须重新登录；脚本并不能保证永久有效。
 - 本地离线测试：`python -m unittest discover -s tests -v`。
 
