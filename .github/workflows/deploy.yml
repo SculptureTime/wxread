@@ -2,7 +2,7 @@ name: wxread
 
 concurrency:
   group: ${{ github.workflow }} # 使用工作流名称作为并发组的key
-  cancel-in-progress: true    # 取消任何正在进行的相同并发组的工作流
+  cancel-in-progress: false   # 避免取消正在写入会话状态的任务
 
 on:
   schedule:
@@ -20,6 +20,8 @@ jobs:
   deploy:
     runs-on: ubuntu-22.04
     environment: AutoRead  # 指定环境
+    permissions:
+      contents: read
 
     steps:
 
@@ -30,6 +32,8 @@ jobs:
 
     - name: Checkout repository
       uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Python
       uses: actions/setup-python@v7
@@ -41,8 +45,29 @@ jobs:
         python -m pip install --upgrade pip
         pip install certifi==2024.8.30 charset-normalizer==3.4.0 idna==3.10 requests==2.32.3 urllib3==2.2.3
 
-    - name: Run deployment script
+    - name: Test session storage (offline)
+      run: python -m unittest discover -s tests -v
+
+    - name: Restore session state
       env:
+        WXREAD_SESSION_STATE: ${{ secrets.WXREAD_SESSION_STATE }}
+        WXREAD_STATE_ENABLED: ${{ secrets.WXREAD_SECRET_TOKEN != '' }}
+      run: |
+        python - <<'PY'
+        import os
+        from pathlib import Path
+        state = os.environ.get("WXREAD_SESSION_STATE", "")
+        if os.environ.get("WXREAD_STATE_ENABLED") == "true" and state and state != "{}":
+            path = Path(os.environ["RUNNER_TEMP"]) / ".wxread-session.json"
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(state)
+        PY
+
+    - name: Run deployment script
+      id: reading
+      env:
+        WXREAD_COOKIE_STATE_FILE: ${{ secrets.WXREAD_SECRET_TOKEN != '' && format('{0}/.wxread-session.json', runner.temp) || '' }}
         WXREAD_CURL_BASH: ${{ secrets.WXREAD_CURL_BASH }}
         PUSH_METHOD: ${{ secrets.PUSH_METHOD }}
         PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
@@ -57,6 +82,24 @@ jobs:
 
       run: |
         python main.py
+
+    - name: Persist session state in GitHub Secrets
+      if: ${{ !cancelled() && (steps.reading.outcome == 'success' || steps.reading.outcome == 'failure') }}
+      env:
+        GH_TOKEN: ${{ secrets.WXREAD_SECRET_TOKEN }}
+        WXREAD_SESSION_STATE: ${{ secrets.WXREAD_SESSION_STATE }}
+      run: |
+        set -euo pipefail
+        if [ -z "$GH_TOKEN" ]; then
+          echo "Persistent session storage is not configured."
+          exit 0
+        fi
+        file="$RUNNER_TEMP/.wxread-session.json"
+        if [ -f "$file" ]; then
+          gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY" < "$file"
+        elif [ -n "$WXREAD_SESSION_STATE" ] && [ "$WXREAD_SESSION_STATE" != "{}" ]; then
+          printf '{}' | gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY"
+        fi
 
   keepalive-job:
     name: Keepalive Workflow
