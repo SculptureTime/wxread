@@ -10,3 +10,7 @@ logs/
 .env
 .env.local
 .env.*.local
+
+# Private session state
+.wxread-session.json
+.wxread-state/
