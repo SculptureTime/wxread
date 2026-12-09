@@ -38,7 +38,11 @@ volumes:
 
 Variables 中可选设置 SMTP_HOST 和 SMTP_PORT，默认 smtp.gmail.com / 465（SSL）；587 使用 STARTTLS。使用其他邮箱请按该邮箱官方 SMTP 配置填写。Gmail 应用密码需要开启两步验证：https://myaccount.google.com/apppasswords 。建议使用单独的通知邮箱，避免给持有仓库写权限的人暴露主邮箱权限。
 
-配置后手动运行 wxread 工作流，选择测试分支并保持 verify_only=false、session_only=true，即可同时测试真实会话及邮件发送，不执行阅读任务。两者都未配置时跳过邮件；若仅配置部分字段则报错。SMTP 发送失败显示在 Actions 日志中；请另行启用 GitHub 原生失败通知作为备用。定时工作流只在默认分支生效，未经验证不自动合并。
+邮件由独立的 notify Job 发送，在 deploy 与 keepalive-job 完成或失败后尝试执行。Gmail 默认 465，TLS 连接失败可切换 587，均失败后重试一次；SMTP 接收成功不代表收件箱一定收到。测试工作流 Gmail SMTP connectivity 已实测两个端口均可完成 TLS 握手。
+
+配置后手动运行 wxread 工作流，选择测试分支，勾选 mail_test 即可单独测试邮件，不调用微信读书接口；也可以保持 mail_test=false、verify_only=false、session_only=true，同时测试真实会话和邮件。
+
+邮件包括开始、结束及执行耗时（北京时间）。如配置官方 WEREAD_API_KEY，独立只读查询当日账号阅读/收听累计时长、最近阅读电子书书名及官方章节/进度。可选 Variables: REPORT_BOOK_ID 指定仅查询某本书，不写入书架或更新阅读进度。官方统计不提供任务级归因，不把任务执行耗时当作实际阅读时间。未配置或接口不可用时明确标注。两者都未配置时跳过邮件；若仅配置部分字段则报错。SMTP 发送失败显示在 Actions 日志中；请另行启用 GitHub 原生失败通知作为备用。定时工作流只在默认分支生效，未经验证不自动合并。
 
 ## 项目介绍 📚
 
