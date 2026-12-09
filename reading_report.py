@@ -113,6 +113,7 @@ if __name__ == "__main__":
     if os.getenv("LIST_BOOKS") == "true":
         lines = list_books(key)
     else:
-        lines = report(key, os.getenv("REPORT_BOOK_ID", "").strip())
+        selected = os.getenv("SELECTED_BOOK_ID", "").strip()
+        lines = report(key, selected or os.getenv("REPORT_BOOK_ID", "").strip())
     with open(os.environ["REPORT_PATH"], "w", encoding="utf-8") as f:
         json.dump(lines, f, ensure_ascii=False)
