@@ -1,3 +1,7 @@
+## 指定主程序与统计书籍
+
+`REPORT_BOOK_ID`（Repository Variables）可填写多个官方 bookId，用英文逗号分隔。设置后优先于旧的 PIN_BOOK 配置，每次选择一本；通知使用同一个官方 ID。为避免将一本书的阅读位置误写到另一本书，必须提供与每个 ID 匹配的真实网页请求上下文。若其中一本恰好匹配 WXREAD_CURL_BASH 中的完整书籍上下文，可直接复用；其余书需要在 Repository Secrets 中新增 `REPORT_BOOK_CONTEXTS`，格式为 JSON 对象，键为官方 bookId，值为该书在浏览器正常阅读时 Network → read → Payload 的原始 JSON 对象。仅复制请求体，不复制 Cookie、Authorization 或其他 headers。书籍及章节 ID 经校验，字段缺失或不匹配时停止，不回退到其他书。官方 API Key 必须有效。未设置 REPORT_BOOK_ID 时保留原有选择方式。此处的上下文可能随实际阅读进度变化，需要自行更新。
+
 # 更新第三版，提高读书稳定程度，最大限量保持cookie有效时间，欢迎fork！
 
 ## Cookie 会话管理（fix/cookie-session）
