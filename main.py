@@ -70,6 +70,14 @@ def cal_hash(input_string):
     return hex(_7032f5 + _cc1055)[2:].lower()
 
 
+def report_session_status(status):
+    """Expose only a fixed status enum, never credentials or response content."""
+    output = os.getenv("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as f:
+            f.write(f"session_status={status}\n")
+
+
 def renew_session():
     """Accept normal server-issued cookie updates; never bypass login rejection."""
     for cookie_data in COOKIE_DATA_VARIANTS:
@@ -84,15 +92,18 @@ def renew_session():
             )
             if response.status_code in (401, 403):
                 logging.warning("续期接口拒绝登录，停止续期尝试。")
-                return False
+                stop_login_expired()
             if COOKIE_STATE.accept_renewal(response):
+                report_session_status('renewed')
                 return True
         except requests.RequestException as exc:
             logging.warning("续期网络请求失败：%s", type(exc).__name__)
+    report_session_status('unconfirmed')
     return False
 
 
 def stop_login_expired():
+    report_session_status('login_rejected')
     COOKIE_STATE.invalidate()
     message = "微信读书登录已被拒绝，请重新登录并更新 WXREAD_CURL_BASH。"
     logging.error(message)
