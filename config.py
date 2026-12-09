@@ -189,3 +189,63 @@ PIN_DATA = {
     for key in CURL_BODY_FIELDS
     if curl_body.get(key) not in (None, '')
 }
+
+# 目标时长与阅读次数的硬上限，防止误配把工作流超时拖爆
+MAX_TARGET_MINUTES = 24 * 60
+MAX_READ_NUM = 2000
+
+
+def validate_config():
+    """运行前配置预检查，返回 (错误列表, 警告列表)
+
+    只校验配置之间的完整性与优先级，不联网，也不输出任何凭证内容。
+    """
+    from book_selection import BOOK_ID_PATTERN, normalize_context, parse_book_ids, parse_contexts
+
+    errors = []
+    warnings = []
+
+    if not curl_str:
+        errors.append("未配置 WXREAD_CURL_BASH，无法获取登录凭证")
+    elif not cookies.get('wr_skey') or not cookies.get('wr_vid'):
+        errors.append("抓包命令未解析出 wr_skey / wr_vid，登录凭证不完整")
+
+    if not 1 <= READ_NUM <= MAX_READ_NUM:
+        errors.append(f"READ_NUM 需在 1 到 {MAX_READ_NUM} 之间，当前为 {READ_NUM}")
+    if DAILY_TARGET_MINUTES > MAX_TARGET_MINUTES:
+        errors.append(f"DAILY_TARGET_MINUTES 不能超过 {MAX_TARGET_MINUTES} 分钟")
+    elif DAILY_TARGET_MINUTES > 0 and not WEREAD_API_KEY:
+        warnings.append("DAILY_TARGET_MINUTES 已启用但缺少 WEREAD_API_KEY，将回退为 READ_NUM 固定次数")
+
+    ids = parse_book_ids(os.getenv('REPORT_BOOK_ID', ''))
+    if ids:
+        invalid = [item for item in ids if not BOOK_ID_PATTERN.fullmatch(item)]
+        if invalid:
+            errors.append("REPORT_BOOK_ID 含无效 ID：" + ','.join(invalid))
+        if not WEREAD_API_KEY:
+            errors.append("配置了 REPORT_BOOK_ID 但缺少 WEREAD_API_KEY，无法校验章节并构造阅读上下文")
+        contexts = {}
+        try:
+            contexts = parse_contexts(os.getenv('REPORT_BOOK_CONTEXTS', ''))
+        except ValueError as exc:
+            errors.append(str(exc))
+        for book_id, context in contexts.items():
+            try:
+                normalize_context(book_id, context)
+            except ValueError as exc:
+                errors.append("REPORT_BOOK_CONTEXTS：" + str(exc))
+        if not contexts:
+            warnings.append("未配置 REPORT_BOOK_CONTEXTS，将用官方进度自动构造阅读上下文")
+        if PIN_BOOK:
+            warnings.append("REPORT_BOOK_ID 与 PIN_BOOK 同时配置，REPORT_BOOK_ID 优先")
+
+    if PIN_BOOK and not ids and not (PIN_DATA.get('b') and PIN_DATA.get('c')):
+        errors.append("PIN_BOOK=1 但抓包命令未解析到书籍 b/c，无法固定书籍")
+
+    smtp_names = ('SMTP_USER', 'SMTP_PASSWORD', 'SMTP_TO')
+    present = [name for name in smtp_names if os.getenv(name)]
+    if present and len(present) < len(smtp_names):
+        missing = [name for name in smtp_names if not os.getenv(name)]
+        errors.append("SMTP 配置不完整，缺少：" + ','.join(missing))
+
+    return errors, warnings

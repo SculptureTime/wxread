@@ -9,8 +9,8 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 ENV PATH="/usr/local/bin:${PATH}"
 
-# 复制项目文件
-COPY main.py push.py config.py log_utils.py scheduler.py readdata.py cookie_state.py ./
+# 复制项目文件（模块之间互相依赖，全部拷贝避免运行期 ImportError）
+COPY *.py ./
 
 # 安装 Python 依赖
 RUN python -m pip install --no-cache-dir \

@@ -4,7 +4,10 @@ import logging
 import time
 from datetime import datetime, timedelta, timezone
 
-import requests
+try:
+    import requests
+except ImportError:  # 只读统计场景只需纯解析函数，不强制安装网络库
+    requests = None
 
 GATEWAY_URL = "https://i.weread.qq.com/api/agent/gateway"
 READDATA_API = "/readdata/detail"
@@ -55,16 +58,20 @@ def parse_today_seconds(payload, now=None):
 
     官方接口的 readTimes 按天分桶，key 为当天 00:00 的时间戳，value 为秒数。
     其中包含文字阅读与听书时长，统计口径以官方服务端为准。
+    统计字段缺失或类型异常时抛出 ReadDataError：接口失败不能当成"今天读了 0 秒"。
+    字段存在但内容为空，才表示今日确实没有阅读记录。
     """
     if not isinstance(payload, dict):
-        return 0
+        raise ReadDataError("阅读统计响应不是对象")
 
     body = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     read_times = body.get("readTimes")
-    if not isinstance(read_times, dict) or not read_times:
+    if read_times is None:
         read_times = body.get("dailyReadTimes")
+    if read_times is None:
+        raise ReadDataError("阅读统计响应缺少 readTimes 字段")
     if not isinstance(read_times, dict):
-        return 0
+        raise ReadDataError("阅读统计响应 readTimes 字段类型异常")
 
     today = datetime.fromtimestamp(today_start_timestamp(now), CHINA_TZ).date()
     total = 0
@@ -96,6 +103,8 @@ def query_readdata(api_key, mode="weekly", base_time=0):
     """调用官方 Agent Gateway 查询阅读统计详情"""
     if not api_key:
         raise ReadDataError("未配置 WEREAD_API_KEY")
+    if requests is None:
+        raise ReadDataError("缺少 requests 依赖，无法查询阅读统计")
 
     request_body = {
         "api_name": READDATA_API,

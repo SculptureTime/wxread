@@ -8,8 +8,20 @@ from datetime import datetime
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
+# 主程序结果状态，与脚本是否正常退出分开表述
+OUTCOMES = {
+    "reached": "平台已确认今日达标",
+    "partial": "平台确认未达标，可再次运行补足",
+    "unverified": "未取得官方统计，时长未经平台确认",
+    "already_reached": "运行前今日已达标，本次未阅读",
+    "fixed_rounds": "按固定次数执行，未设目标时长",
+}
 
-def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None, selected_book_id=''):
+
+def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None,
+            goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None,
+            selected_book_id='', failure_stage='', error_summary='', reading_outcome='',
+            done_rounds='', book_selection='', added_seconds=''):
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     base = f"https://github.com/{repo}"
     run_url = f"{base}/actions/runs/{run_id}"
@@ -29,6 +41,10 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
     sessions = {"login_rejected": "服务端拒绝登录", "renewed": "服务端返回了续期凭证",
                 "unconfirmed": "续期未确认（可能是网络或登录问题）"}
     statuses = {"success": "成功", "failure": "失败", "cancelled": "取消", "skipped": "未执行"}
+    storages = {"success": "成功", "failure": "失败", "skipped": "未配置，已跳过", "cancelled": "未完成"}
+    selections = {"contexts": "REPORT_BOOK_CONTEXTS 显式配置", "captured": "抓包命令中的同名书籍",
+                  "official": "官方进度自动构造", "captured_fixed": "PIN_BOOK 固定抓包书籍",
+                  "random": "默认随机书籍", "none": "未指定书籍"}
     body = [
         f"结果：{title}",
         f"时间（北京时间）：{now:%Y-%m-%d %H:%M:%S}",
@@ -40,10 +56,20 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         f"统计查询状态：{ {'complete': '完整', 'partial': '部分数据缺失，不影响主任务结果', 'failure': '查询失败，不影响主任务结果', 'skipped': '未执行'}.get(report_status, '未确认')}",
         f"Keepalive：{statuses.get(keepalive_status, '未确认')}",
         f"Cookie：{sessions.get(session, '未验证')}",
-        f"凭证保存步骤：{statuses.get(storage, '未执行')}",
+        f"凭证保存步骤：{storages.get(storage, statuses.get(storage, '未确认'))}",
         f"运行分支：{ref}",
         f"运行日志：{run_url}",
     ]
+    if failure_stage:
+        body.append(f"失败阶段：{failure_stage}")
+    if error_summary:
+        body.append(f"失败原因：{error_summary}")
+    if reading_outcome:
+        body.append(f"阅读结果：{OUTCOMES.get(reading_outcome, reading_outcome)}")
+    if done_rounds:
+        body.append(f"本次完成次数：{done_rounds}")
+    if added_seconds:
+        body.append(f"本次任务窗口内账号累计增加：{added_seconds}")
     if started and ended:
         try:
             elapsed = max(0, int((datetime.fromisoformat(ended) - datetime.fromisoformat(started)).total_seconds()))
@@ -51,7 +77,7 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         except ValueError:
             pass
     if goal_minutes is not None:
-        body.append(f"今日实际阅读建议目标：{goal_minutes // 60}小时{goal_minutes % 60}分钟（提醒目标，不自动上报阅读时长）")
+        body.append(f"今日目标阅读时长：{goal_minutes // 60}小时{goal_minutes % 60}分钟（本次任务按该目标执行）")
     if accepted_books:
         body.append("主程序已获成功响应的网页端书籍标识：" + ", ".join(accepted_books))
         if selected_book_id:
@@ -60,11 +86,13 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
             body.append("网页端标识与官方统计 bookId 不是同一格式；以下统计书籍不代表主程序处理的书籍。")
     else:
         body.append("主程序书籍标识：未记录成功响应")
+    if book_selection:
+        body.append(f"书籍选择方式：{selections.get(book_selection, book_selection)}")
     body.extend(stats or ["阅读统计：未查询"])
     if report_status in ("partial", "failure"):
         body.append("部分官方统计未取得，未知不等于零，也不代表主任务失败。")
-    body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认。")
-    if status == "success" and mode == "normal":
+    body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认（窗口增量仅供参照）。")
+    if status == "success" and mode in ("normal", "reminder"):
         body.append("任务执行成功不等于阅读时长已由平台确认，请以官方统计为准。")
     if login_rejected or (status != "success" and session == "unconfirmed"):
         body += [
@@ -84,43 +112,10 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
     return subject, "\n".join(body)
 
 
-def send():
-    user = os.getenv("SMTP_USER", "").strip()
-    password = os.getenv("SMTP_PASSWORD", "")
-    recipient = os.getenv("SMTP_TO", "").strip() or user
-    if not user and not password and not os.getenv("SMTP_TO"):
-        print("Email notification is not configured; skipped.")
-        return
-    if not user or not password or not recipient:
-        raise SystemExit("SMTP configuration incomplete.")
+def smtp_send(user, password, recipient, message):
+    """按 465 → 587 的顺序尝试投递，返回是否成功"""
     host = os.getenv("SMTP_HOST") or "smtp.gmail.com"
     port = int(os.getenv("SMTP_PORT") or "465")
-    try:
-        with open(os.getenv("REPORT_PATH", ""), encoding="utf-8") as f:
-            stats = json.load(f)
-    except (OSError, ValueError):
-        stats = None
-    try:
-        accepted_books = json.loads(os.getenv("ACCEPTED_BOOK_IDS") or "[]")
-        if not isinstance(accepted_books, list) or not all(isinstance(v, str) for v in accepted_books):
-            accepted_books = []
-    except ValueError:
-        accepted_books = []
-    subject, body = compose(
-        os.getenv("RUN_STATUS", ""), os.getenv("SESSION_STATUS", ""),
-        os.getenv("STORAGE_STATUS", ""), os.getenv("RUN_MODE", ""),
-        os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
-        os.environ["GITHUB_REF_NAME"], started=os.getenv("RUN_STARTED", ""),
-        ended=os.getenv("RUN_ENDED", ""), stats=stats,
-        goal_minutes=int(os.environ["READING_GOAL_MIN"]) if os.getenv("READING_GOAL_MIN", "").isdigit() else None,
-        report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
-        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""), accepted_books=accepted_books, selected_book_id=os.getenv("SELECTED_BOOK_ID", ""),
-    )
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = user
-    message["To"] = recipient
-    message.set_content(body)
     context = ssl.create_default_context()
     ports = [port, 587 if port == 465 else 465] if host == "smtp.gmail.com" and port in (465, 587) else [port]
     # Retry connection and TLS only; after SMTP submission starts, avoid duplicate mail.
@@ -145,14 +140,89 @@ def send():
                 smtp.login(user, password)
                 smtp.send_message(message)
                 print("Email accepted by SMTP server.")
-                return
+                return True
             except (OSError, smtplib.SMTPException) as exc:
-                raise SystemExit(f"SMTP login or delivery failed: {type(exc).__name__}") from None
+                print(f"SMTP login or delivery failed: {type(exc).__name__}")
+                return False
             finally:
                 smtp.close()
         if attempt == 0:
             time.sleep(5)
-    raise SystemExit("All SMTP TLS connection attempts failed.")
+    return False
+
+
+def push_fallback(subject, body):
+    """邮件不可用时的备用通道，避免结果完全静默"""
+    method = os.getenv("PUSH_METHOD", "")
+    if not method:
+        print("No fallback push channel configured.")
+        return False
+    try:
+        from push import push
+    except ImportError as exc:
+        print(f"Fallback push unavailable: {exc}")
+        return False
+    return bool(push(f"{subject}\n{body}", method, is_success="失败" not in subject))
+
+
+def send():
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    recipient = os.getenv("SMTP_TO", "").strip() or user
+    if not user and not password and not os.getenv("SMTP_TO"):
+        print("Email notification is not configured; tried fallback push only.")
+        subject, body = compose(
+            os.getenv("RUN_STATUS", ""), os.getenv("SESSION_STATUS", ""),
+            os.getenv("STORAGE_STATUS", ""), os.getenv("RUN_MODE", ""),
+            os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
+            os.environ["GITHUB_REF_NAME"], started=os.getenv("RUN_STARTED", ""),
+            ended=os.getenv("RUN_ENDED", ""), stats=None,
+            report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
+            failure_stage=os.getenv("FAILURE_STAGE", ""), error_summary=os.getenv("ERROR_SUMMARY", ""),
+            reading_outcome=os.getenv("READING_OUTCOME", ""), done_rounds=os.getenv("DONE_ROUNDS", ""),
+            book_selection=os.getenv("BOOK_SELECTION", ""),
+        )
+        if not push_fallback(subject, body):
+            print("Neither email nor fallback push succeeded.")
+        return
+    if not user or not password or not recipient:
+        raise SystemExit("SMTP configuration incomplete.")
+    try:
+        with open(os.getenv("REPORT_PATH", ""), encoding="utf-8") as f:
+            stats = json.load(f)
+    except (OSError, ValueError):
+        stats = None
+    try:
+        accepted_books = json.loads(os.getenv("ACCEPTED_BOOK_IDS") or "[]")
+        if not isinstance(accepted_books, list) or not all(isinstance(v, str) for v in accepted_books):
+            accepted_books = []
+    except ValueError:
+        accepted_books = []
+    subject, body = compose(
+        os.getenv("RUN_STATUS", ""), os.getenv("SESSION_STATUS", ""),
+        os.getenv("STORAGE_STATUS", ""), os.getenv("RUN_MODE", ""),
+        os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
+        os.environ["GITHUB_REF_NAME"], started=os.getenv("RUN_STARTED", ""),
+        ended=os.getenv("RUN_ENDED", ""), stats=stats,
+        goal_minutes=int(os.environ["READING_GOAL_MIN"]) if os.getenv("READING_GOAL_MIN", "").isdigit() else None,
+        report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
+        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""), accepted_books=accepted_books,
+        selected_book_id=os.getenv("SELECTED_BOOK_ID", ""),
+        failure_stage=os.getenv("FAILURE_STAGE", ""), error_summary=os.getenv("ERROR_SUMMARY", ""),
+        reading_outcome=os.getenv("READING_OUTCOME", ""), done_rounds=os.getenv("DONE_ROUNDS", ""),
+        book_selection=os.getenv("BOOK_SELECTION", ""), added_seconds=os.getenv("ADDED_SECONDS", ""),
+    )
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = user
+    message["To"] = recipient
+    message.set_content(body)
+    if smtp_send(user, password, recipient, message):
+        return
+    print("Email delivery failed; trying fallback push channel.")
+    write_outcome = "pushed" if push_fallback(subject, body) else "none"
+    print(f"Notification fallback result: {write_outcome}")
+    raise SystemExit("SMTP delivery failed and fallback push did not succeed.")
 
 
 if __name__ == "__main__":

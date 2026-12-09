@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -25,7 +26,8 @@ class CookieStateTest(unittest.TestCase):
             next_cookies = {"wr_skey": "old"}
             CookieState(path, next_cookies).load()
             self.assertEqual(next_cookies, {"wr_skey": "new-key-not-truncated", "wr_vid": "123"})
-            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            if os.name == "posix":
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
 
     def test_new_manual_login_wins(self):
         with tempfile.TemporaryDirectory() as d:

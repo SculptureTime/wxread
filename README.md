@@ -1,4 +1,18 @@
-## 指定主程序与统计书籍
+## 当前版本行为（fix/cookie-session）
+
+本分支的目标是让配置真正闭环，不再出现"代码写了但没生效"。
+
+- **只填书籍 ID 就能用**：配置 `REPORT_BOOK_ID` 后，程序按 `REPORT_BOOK_CONTEXTS` → 抓包上下文 → 官方进度自动构造 的顺序取阅读上下文。`REPORT_BOOK_CONTEXTS` 变为可选覆盖项，缺少它不会再让任务在选书阶段整体失败。
+- **阅读位置跟随真实进度**：自动构造时从 `/book/getprogress` 取当前章节、进度百分比与章节内偏移，read 请求落在你真实读到的地方，不会把进度跳到别的书或别的章节。
+- **随机目标真正执行**：`delay` job 在 06:00–09:00 内随机取启动时间，并随机出 120–240 分钟的目标，作为 `DAILY_TARGET_MINUTES` 传给主程序；主程序按目标补足差额，达标提前结束。
+- **超时预算分开**：随机等待独立成 `delay` job（200 分钟），阅读任务 `deploy` 单独给 340 分钟，不会被前面的等待吃掉预算。
+- **运行模式生效**：勾选 `session_only` 只执行 `python main.py --check-session`，不发送任何阅读请求；`verify_only` 执行配置预检查与 Secrets 写权限校验。
+- **结果可区分**：邮件新增失败阶段、失败原因、阅读结果（平台已确认达标 / 未达标 / 未经平台确认）、本次次数与书籍选择方式。脚本正常退出不再等同于时长已到账。
+- **统计更准**：今日时长解析失败不再当成 0；进度字段兼容多种命名；书籍统计固定为同一本，不再另随机。
+- **通知有备份**：邮件投递失败时尝试 `PUSH_METHOD` 指定的推送渠道。
+- **容器可运行**：Dockerfile 补齐所有模块与依赖，不再因缺少 `book_selection` / `reading_report` 在启动时报 ImportError。
+
+## 指定主程序与统计书籍（历史说明，配置要求已放宽）
 
 `REPORT_BOOK_ID`（Repository Variables）可填写多个官方 bookId，用英文逗号分隔。设置后优先于旧的 PIN_BOOK 配置，每次选择一本；通知使用同一个官方 ID。为避免将一本书的阅读位置误写到另一本书，必须提供与每个 ID 匹配的真实网页请求上下文。若其中一本恰好匹配 WXREAD_CURL_BASH 中的完整书籍上下文，可直接复用；其余书需要在 Repository Secrets 中新增 `REPORT_BOOK_CONTEXTS`，格式为 JSON 对象，键为官方 bookId，值为该书在浏览器正常阅读时 Network → read → Payload 的原始 JSON 对象。仅复制请求体，不复制 Cookie、Authorization 或其他 headers。书籍及章节 ID 经校验，字段缺失或不匹配时停止，不回退到其他书。官方 API Key 必须有效。未设置 REPORT_BOOK_ID 时保留原有选择方式。此处的上下文可能随实际阅读进度变化，需要自行更新。
 
@@ -110,6 +124,10 @@ Variables 中可选设置 SMTP_HOST 和 SMTP_PORT，默认 smtp.gmail.com / 465�
 | `WEREAD_API_KEY`           | `wrk-` 开头的 API Key              | **可选**，官方 Skill Key；配置后启用今日时长判断 | secrets   |
 | `DAILY_TARGET_MINUTES`     | 分钟数，如 `30`                     | **可选**，今日目标时长，`0`=不启用 | variables |
 | `PIN_BOOK`                 | `0` / `1`                          | **可选**，`0`=随机书籍（默认），`1`=只读抓包里的书 | variables |
+| `REPORT_BOOK_ID`           | `123,456`                          | **可选**，指定阅读与统计使用的官方 bookId；不填则随机或固定抓包书 | variables |
+| `REPORT_BOOK_CONTEXTS`     | JSON 对象                          | **可选**，显式提供每本书的网页阅读上下文；缺失时用官方进度自动构造 | secrets   |
+| `GOAL_MIN_MINUTES`         | `120`                              | **可选**，随机目标下限（分钟），默认 120 | variables |
+| `GOAL_MAX_MINUTES`         | `240`                              | **可选**，随机目标上限（分钟），默认 240 | variables |
 | `PUSH_METHOD`              | `pushplus`/`wxpusher`/`telegram`/`serverchan`    | **可选**，推送方式，4选1，默认不推送                                       |    secrets     |
 | `PUSHPLUS_TOKEN`           | PushPlus 的 token                   | 当 `PUSH_METHOD=pushplus` 时必填，[获取地址](https://www.pushplus.plus/uc.html) | secrets   |
 | `WXPUSHER_SPT`             | WxPusher 的token                    | 当 `PUSH_METHOD=wxpusher` 时必填，[获取地址](https://wxpusher.zjiecode.com/docs/#/?id=获取spt) | secrets   |
@@ -118,7 +136,7 @@ Variables 中可选设置 SMTP_HOST 和 SMTP_PORT，默认 smtp.gmail.com / 465�
 
 **重要：除了按上表标注配置在 variables 的项，其它都配置在 secrets 里；需要推送时 `PUSH_METHOD` 是必填的。**
 
-**今日阅读时长说明：** 该功能通过微信读书官方 Skill 接口（`/readdata/detail`）查询今日累计阅读/收听时长。只配置 `WEREAD_API_KEY` 不会改变行为；还需要把 `DAILY_TARGET_MINUTES` 设为大于 0。未配置 API Key 时脚本完全回退到旧的 `READ_NUM` 固定次数逻辑。每次阅读按 30 秒估算，每 5 次重新校准一次，所以通常只会比目标多读几十秒。
+**今日阅读时长说明：** 该功能通过微信读书官方 Skill 接口（`/readdata/detail`）查询今日累计阅读/收听时长。只配置 `WEREAD_API_KEY` 不会改变行为；还需要把 `DAILY_TARGET_MINUTES` 设为大于 0。定时任务里 `DAILY_TARGET_MINUTES` 由工作流按随机目标注入，不需要手动填写。未配置 API Key 时仍会按目标换算次数直接执行，只是无法校准实际已达时长。每次阅读按 30 秒估算，每 5 次重新校准一次，所以通常只会比目标多读几十秒。
 
 **固定书籍说明：** 默认 `PIN_BOOK=0`，保持原来的随机书籍/章节逻辑；设置 `PIN_BOOK=1` 后每次请求都使用 `WXREAD_CURL_BASH` 里的 `b`/`c`。若 curl 中解析不到书籍信息，启动即报错并推送；若固定书目连续 3 次阅读接口失败，也会报错并推送，不会静默继续。
 
@@ -134,7 +152,7 @@ Variables 中可选设置 SMTP_HOST 和 SMTP_PORT，默认 smtp.gmail.com / 465�
 ```yaml
 services:
   wxread:
-    image: ghcr.io/findmover/wxread:latest
+    image: ghcr.io/sculpturetime/wxread:latest
     container_name: wxread
     restart: unless-stopped
 
@@ -197,7 +215,7 @@ docker-compose exec wxread python /app/main.py
 ```
 
 **Docker 说明：**
-- 镜像地址：`ghcr.io/findmover/wxread:latest`
+- 镜像地址：`ghcr.io/sculpturetime/wxread:latest`（由仓库自带的 docker-publish 工作流构建）
 - 支持多架构：linux/amd64 和 linux/arm64
 - 推送代码到仓库会自动构建最新镜像
 
