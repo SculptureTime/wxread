@@ -15,6 +15,11 @@ on:
     # 晚间任务：北京时间每天 22:00（UTC 14:00）
     #- cron: '0 14 * * *'
   workflow_dispatch:  # 手动触发
+    inputs:
+      verify_only:
+        description: "仅检查配置、离线测试和 Secrets 写权限，不执行阅读任务"
+        type: boolean
+        default: true
 
 jobs:
   deploy:
@@ -48,7 +53,40 @@ jobs:
     - name: Test session storage (offline)
       run: python -m unittest discover -s tests -v
 
+    - name: Verify configuration without exposing credentials
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_only }}
+      env:
+        WXREAD_CURL_BASH: ${{ secrets.WXREAD_CURL_BASH }}
+      run: |
+        python - <<'PY'
+        import os
+        from config import convert
+        curl = os.environ.get("WXREAD_CURL_BASH", "")
+        if not curl:
+            raise SystemExit("WXREAD_CURL_BASH is missing.")
+        _, cookies = convert(curl)
+        if not cookies.get("wr_skey") or not cookies.get("wr_vid"):
+            raise SystemExit("Login cookie is missing required fields.")
+        print("Initial login credential parsed successfully (values hidden).")
+        PY
+
+    - name: Verify repository secret write permission
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_only }}
+      env:
+        GH_TOKEN: ${{ secrets.WXREAD_SECRET_TOKEN }}
+      run: |
+        set -euo pipefail
+        if [ -z "$GH_TOKEN" ]; then
+          echo "WXREAD_SECRET_TOKEN is missing."
+          exit 1
+        fi
+        name="WXREAD_PREFLIGHT_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+        printf 'non-sensitive-test' | gh secret set "$name" --repo "$GITHUB_REPOSITORY"
+        gh secret delete "$name" --repo "$GITHUB_REPOSITORY"
+        echo "Repository Secrets write/delete permissions verified."
+
     - name: Restore session state
+      if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
       env:
         WXREAD_SESSION_STATE: ${{ secrets.WXREAD_SESSION_STATE }}
         WXREAD_STATE_ENABLED: ${{ secrets.WXREAD_SECRET_TOKEN != '' }}
@@ -65,6 +103,7 @@ jobs:
         PY
 
     - name: Run deployment script
+      if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
       id: reading
       env:
         WXREAD_COOKIE_STATE_FILE: ${{ secrets.WXREAD_SECRET_TOKEN != '' && format('{0}/.wxread-session.json', runner.temp) || '' }}
@@ -103,7 +142,7 @@ jobs:
 
   keepalive-job:
     name: Keepalive Workflow
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.verify_only) }}
     needs: deploy
     runs-on: ubuntu-latest
     permissions:
