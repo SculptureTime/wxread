@@ -33,6 +33,7 @@ jobs:
       session_status: ${{ steps.reading.outputs.session_status }}
       main_status: ${{ steps.reading.outcome }}
       accepted_book_ids: ${{ steps.reading.outputs.accepted_book_ids }}
+      selected_book_id: ${{ steps.reading.outputs.selected_book_id }}
       storage_status: ${{ steps.persist.outcome }}
     runs-on: ubuntu-22.04
     timeout-minutes: 210
@@ -159,6 +160,8 @@ jobs:
         WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
         DAILY_TARGET_MINUTES: ${{ vars.DAILY_TARGET_MINUTES }}
         PIN_BOOK: ${{ vars.PIN_BOOK }}
+        REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
+        REPORT_BOOK_CONTEXTS: ${{ secrets.REPORT_BOOK_CONTEXTS }}
 
       run: python main.py
 
@@ -205,6 +208,7 @@ jobs:
         env:
           WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
           REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
+          SELECTED_BOOK_ID: ${{ needs.deploy.outputs.selected_book_id }}
           LIST_BOOKS: ${{ github.event_name == 'workflow_dispatch' && inputs.mail_test }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
         run: |
@@ -234,6 +238,7 @@ jobs:
           REPORT_STATUS: ${{ steps.report.outcome == 'failure' && 'failure' || steps.report.outputs.verified == 'true' && 'complete' || steps.report.outcome == 'skipped' && 'skipped' || 'partial' }}
           KEEPALIVE_STATUS: ${{ needs.keepalive-job.result }}
           ACCEPTED_BOOK_IDS: ${{ needs.deploy.outputs.accepted_book_ids }}
+          SELECTED_BOOK_ID: ${{ needs.deploy.outputs.selected_book_id }}
           SESSION_STATUS: ${{ needs.deploy.outputs.session_status }}
           STORAGE_STATUS: ${{ needs.deploy.outputs.storage_status }}
           RUN_STARTED: ${{ needs.deploy.outputs.started }}
