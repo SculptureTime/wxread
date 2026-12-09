@@ -17,6 +17,16 @@ OUTCOMES = {
     "fixed_rounds": "按固定次数执行，未设目标时长",
 }
 
+# 书籍选择方式，开始通知与结束通知共用
+SELECTIONS = {
+    "contexts": "REPORT_BOOK_CONTEXTS 显式配置",
+    "captured": "抓包命令中的同名书籍",
+    "official": "官方进度自动构造",
+    "captured_fixed": "PIN_BOOK 固定抓包书籍",
+    "random": "默认随机书籍",
+    "none": "未指定书籍",
+}
+
 
 def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None,
             goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None,
@@ -42,9 +52,7 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
                 "unconfirmed": "续期未确认（可能是网络或登录问题）"}
     statuses = {"success": "成功", "failure": "失败", "cancelled": "取消", "skipped": "未执行"}
     storages = {"success": "成功", "failure": "失败", "skipped": "未配置，已跳过", "cancelled": "未完成"}
-    selections = {"contexts": "REPORT_BOOK_CONTEXTS 显式配置", "captured": "抓包命令中的同名书籍",
-                  "official": "官方进度自动构造", "captured_fixed": "PIN_BOOK 固定抓包书籍",
-                  "random": "默认随机书籍", "none": "未指定书籍"}
+    selections = SELECTIONS
     body = [
         f"结果：{title}",
         f"时间（北京时间）：{now:%Y-%m-%d %H:%M:%S}",
@@ -149,6 +157,60 @@ def smtp_send(user, password, recipient, message):
         if attempt == 0:
             time.sleep(5)
     return False
+
+
+def _duration(seconds):
+    """把秒数格式化为时长文本，与主程序口径一致"""
+    total = max(0, int(seconds))
+    return f"{total // 3600}小时{total % 3600 // 60}分钟"
+
+
+def compose_start(started, estimate, target_seconds, rounds, book_name, book_id, selection,
+                  repo, run_id, ref, today_seconds=None):
+    """开始通知：告诉用户目标时长、预计结束时间和本次读的书"""
+    base = f"https://github.com/{repo}"
+    subject = f"[微信读书] 任务已开始 - {started:%Y-%m-%d %H:%M}"
+    body = [
+        "任务已开始，正在按计划自动阅读。",
+        f"开始时间（北京时间）：{started:%Y-%m-%d %H:%M:%S}",
+    ]
+    if target_seconds > 0:
+        body.append(f"本次目标阅读时长：{_duration(target_seconds)}")
+    body.append(f"预计结束时间：{estimate:%Y-%m-%d %H:%M}（以结束邮件为准）")
+    body.append(f"本次计划上报：{rounds} 次，每次约 30 秒")
+    if book_name and book_id:
+        body.append(f"本次阅读书籍：{book_name}（官方 bookId：{book_id}）")
+    elif book_name:
+        body.append(f"本次阅读书籍：{book_name}")
+    elif book_id:
+        body.append(f"本次阅读书籍：官方 bookId {book_id}")
+    body.append(f"书籍选择方式：{SELECTIONS.get(selection, selection or '未指定')}")
+    if today_seconds is not None:
+        body.append(f"开始时今日已读（官方）：{_duration(today_seconds)}")
+    body += [
+        f"运行分支：{ref}",
+        f"运行日志：{base}/actions/runs/{run_id}",
+        "",
+        "阅读结束后会再发一封结果邮件。",
+    ]
+    return subject, "\n".join(body)
+
+
+def send_start(**kwargs):
+    """发送任务开始通知；未配置 SMTP 时静默跳过，不影响阅读"""
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    recipient = os.getenv("SMTP_TO", "").strip() or user
+    if not user or not password or not recipient:
+        print("Start notice skipped: SMTP not configured.")
+        return False
+    subject, body = compose_start(**kwargs)
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = user
+    message["To"] = recipient
+    message.set_content(body)
+    return smtp_send(user, password, recipient, message)
 
 
 def push_fallback(subject, body):

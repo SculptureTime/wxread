@@ -158,6 +158,28 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(result.get("book_selection"), "official")
         self.assertEqual(len(posted), 1)
 
+    def test_start_notice_sent_once(self):
+        main = self.load_main(READ_NUM="1")
+        sent = []
+        with patch.object(main, "refresh_cookie", return_value=True), \
+                patch.object(main, "send_start", side_effect=lambda **kwargs: sent.append(kwargs)), \
+                patch.object(main.requests, "post", return_value=FakeResponse({"succ": 1, "synckey": "k"})), \
+                patch.object(main.time, "sleep"):
+            main.main()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["rounds"], 1)
+        self.assertEqual(sent[0]["selection"], "random")
+        self.assertEqual(sent[0]["book_name"], "随机书籍/章节")
+
+    def test_start_notice_failure_does_not_break_reading(self):
+        main = self.load_main(READ_NUM="1")
+        with patch.object(main, "refresh_cookie", return_value=True), \
+                patch.object(main, "send_start", side_effect=OSError("smtp down")), \
+                patch.object(main.requests, "post", return_value=FakeResponse({"succ": 1, "synckey": "k"})), \
+                patch.object(main.time, "sleep"):
+            main.main()
+        self.assertEqual(self.outputs().get("done_rounds"), "1")
+
     def test_session_check_requires_credentials(self):
         main = self.load_main(WXREAD_CURL_BASH="")
         with self.assertRaises(SystemExit):

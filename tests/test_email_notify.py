@@ -1,6 +1,8 @@
+import os
 import unittest
 from datetime import datetime
-from email_notify import compose
+from unittest.mock import patch
+from email_notify import compose, compose_start, send_start
 
 
 class EmailNotificationTest(unittest.TestCase):
@@ -74,6 +76,48 @@ class EmailNotificationTest(unittest.TestCase):
         subject, body = self.compose("failure", "unconfirmed", "skipped", "session")
         self.assertIn("任务失败", subject)
         self.assertIn("不必立即重登", body)
+
+
+class StartNoticeTest(unittest.TestCase):
+    """开始通知：不含凭证，但要说清楚目标时长、预计结束与本次书籍"""
+
+    def compose(self, **kwargs):
+        base = dict(started=datetime(2026, 12, 9, 18, 5, 12),
+                    estimate=datetime(2026, 12, 9, 20, 42),
+                    target_seconds=2 * 3600 + 37 * 60,
+                    rounds=314, book_name="示例书籍", book_id="123",
+                    selection="official", repo="example/wxread",
+                    run_id="456", ref="fix/cookie-session")
+        base.update(kwargs)
+        return compose_start(**base)
+
+    def test_contains_goal_and_book(self):
+        subject, body = self.compose(today_seconds=720)
+        self.assertIn("任务已开始", subject)
+        self.assertIn("开始时间（北京时间）：2026-12-09 18:05:12", body)
+        self.assertIn("本次目标阅读时长：2小时37分钟", body)
+        self.assertIn("预计结束时间：2026-12-09 20:42", body)
+        self.assertIn("本次阅读书籍：示例书籍（官方 bookId：123）", body)
+        self.assertIn("书籍选择方式：官方进度自动构造", body)
+        self.assertIn("开始时今日已读（官方）：0小时12分钟", body)
+        self.assertIn("actions/runs/456", body)
+
+    def test_random_book_without_id(self):
+        subject, body = self.compose(book_name="随机书籍/章节", book_id="", selection="random")
+        self.assertIn("本次阅读书籍：随机书籍/章节", body)
+        self.assertNotIn("bookId", body)
+        self.assertIn("书籍选择方式：默认随机书籍", body)
+
+    def test_fixed_rounds_without_target(self):
+        subject, body = self.compose(target_seconds=0, book_name="", book_id="")
+        self.assertNotIn("本次目标阅读时长", body)
+
+    def test_send_start_skips_without_smtp(self):
+        with patch.dict(os.environ, {"SMTP_USER": "", "SMTP_PASSWORD": "", "SMTP_TO": ""}):
+            self.assertFalse(send_start(
+                started=datetime(2026, 12, 9, 18, 0), estimate=datetime(2026, 12, 9, 19, 0),
+                target_seconds=60, rounds=2, book_name="", book_id="", selection="random",
+                repo="example/wxread", run_id="1", ref="main"))
 
 
 if __name__ == "__main__":

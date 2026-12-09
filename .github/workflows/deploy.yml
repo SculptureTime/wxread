@@ -198,6 +198,11 @@ jobs:
         PIN_BOOK: ${{ vars.PIN_BOOK }}
         REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
         REPORT_BOOK_CONTEXTS: ${{ secrets.REPORT_BOOK_CONTEXTS }}
+        SMTP_USER: ${{ secrets.SMTP_USER }}
+        SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+        SMTP_TO: ${{ secrets.SMTP_TO }}
+        SMTP_HOST: ${{ vars.SMTP_HOST }}
+        SMTP_PORT: ${{ vars.SMTP_PORT }}
         SESSION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.session_only }}
       run: |
         if [ "$SESSION_ONLY" = "true" ]; then

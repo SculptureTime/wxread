@@ -7,9 +7,11 @@ import time
 import random
 import logging
 import hashlib
+from datetime import datetime, timedelta
 import requests
 import urllib.parse
 from cookie_state import CookieState
+from email_notify import send_start
 from book_selection import (
     build_context,
     captured_context,
@@ -37,6 +39,7 @@ from config import (
     MAX_READ_NUM,
 )
 from readdata import (
+    CHINA_TZ,
     ReadDataError,
     format_duration,
     get_today_read_seconds,
@@ -235,6 +238,51 @@ def resolve_selected_book(api_key, payload):
     return book_id, source
 
 
+def fetch_book_title(api_key, book_id):
+    """查询官方书名；失败返回空串，不影响主流程"""
+    if not api_key or not book_id:
+        return ""
+    try:
+        info = query_official(api_key, '/book/info', bookId=book_id)
+    except (ValueError, OSError):
+        return ""
+    return str(info.get('title') or '')
+
+
+def notify_start(selected_id, selection, target_seconds, planned_rounds, today_seconds):
+    """开始阅读前发送一次通知
+
+    包含开始时间、目标时长、预估结束时间与本次书籍。
+    通知属于旁路能力，任何异常只告警，不中断阅读任务。
+    """
+    try:
+        book_name = fetch_book_title(WEREAD_API_KEY, selected_id)
+        if not book_name and not selected_id:
+            book_name = '抓包命令中的书籍' if selection == 'captured_fixed' else '随机书籍/章节'
+        started = datetime.now(CHINA_TZ)
+        # 每轮除 30 秒节奏外还有一次请求开销，预估时留出余量
+        estimate = started + timedelta(seconds=planned_rounds * (SECONDS_PER_ROUND + 1))
+        delivered = send_start(
+            started=started,
+            estimate=estimate,
+            target_seconds=target_seconds,
+            rounds=planned_rounds,
+            book_name=book_name,
+            book_id=selected_id or '',
+            selection=selection,
+            repo=os.getenv('GITHUB_REPOSITORY', ''),
+            run_id=os.getenv('GITHUB_RUN_ID', ''),
+            ref=os.getenv('GITHUB_REF_NAME', ''),
+            today_seconds=today_seconds,
+        )
+        if delivered:
+            logging.info("已发送任务开始通知。")
+        else:
+            logging.warning("任务开始通知未发送：SMTP 未配置或投递失败。")
+    except Exception as exc:
+        logging.warning("任务开始通知发送失败，不影响阅读：%s", type(exc).__name__)
+
+
 def plan_rounds(target_seconds, today_seconds):
     """按目标时长计算本次需要阅读的次数"""
     if target_seconds <= 0:
@@ -331,7 +379,7 @@ def main():
 
     # Explicit allowlist takes precedence over legacy selection.
     payload = dict(data)
-    selected_id, _ = resolve_selected_book(WEREAD_API_KEY, payload)
+    selected_id, selection = resolve_selected_book(WEREAD_API_KEY, payload)
     if not selected_id:
         if PIN_BOOK:
             if not PIN_DATA.get('b') or not PIN_DATA.get('c'):
@@ -341,11 +389,14 @@ def main():
                     "无法只读指定书籍，终止运行。请重新在目标书籍页面抓包。",
                 )
             payload.update(PIN_DATA)
-            write_output("book_selection", "captured_fixed")
+            selection = 'captured_fixed'
             logging.info("已固定书籍：b=%s***，本次不会切换书籍。", str(PIN_DATA['b'])[:6])
         else:
-            write_output("book_selection", "random")
+            selection = 'random'
             logging.info("未配置 PIN_BOOK，沿用随机书籍/章节。")
+        write_output("book_selection", selection)
+
+    notify_start(selected_id, selection, target_seconds, planned_rounds, today_seconds)
 
     accepted_books = set()
     index = 1
