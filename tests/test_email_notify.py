@@ -47,6 +47,15 @@ class EmailNotificationTest(unittest.TestCase):
         self.assertIn("主任务状态：失败", body)
         self.assertIn("查询失败，不影响主任务结果", body)
 
+    def test_actual_book_identifiers_are_distinct_from_report_book(self):
+        subject, body = compose("success", "renewed", "success", "normal",
+                                "example/wxread", "123", "main",
+                                accepted_books=["web-book-a", "web-book-b"],
+                                stats=["指定统计书籍：示例", "本次统计书籍 ID：123"])
+        self.assertIn("web-book-a, web-book-b", body)
+        self.assertIn("以下统计书籍不代表主程序处理的书籍", body)
+        self.assertIn("本次统计书籍 ID：123", body)
+
     def test_login_rejection(self):
         subject, body = self.compose("failure", "login_rejected", "success")
         self.assertIn("重新扫码", subject)
