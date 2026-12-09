@@ -1,0 +1,40 @@
+name: Private bookshelf and email test
+on:
+  push:
+    branches: [fix/cookie-session]
+    paths: ['.github/workflows/private-mail-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test notification templates
+        run: python3 -m unittest discover -s tests -p test_email_notify.py -v
+      - name: Prepare private bookshelf list
+        env:
+          WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
+          LIST_BOOKS: 'true'
+          REPORT_PATH: ${{ runner.temp }}/reading-report.json
+        run: python3 reading_report.py
+      - name: Send private test email
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          RUN_STATUS: ${{ job.status }}
+          RUN_MODE: mail
+          REPORT_PATH: ${{ runner.temp }}/reading-report.json
+        run: |
+          if [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASSWORD" ] || [ -z "$SMTP_TO" ]; then
+            echo "Required email secrets missing."
+            exit 1
+          fi
+          python3 email_notify.py
