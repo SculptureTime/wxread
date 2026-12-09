@@ -1,5 +1,7 @@
 """Send one end-of-run email using SMTP; no session data is included."""
 import os
+import json
+import time
 import smtplib
 import ssl
 from datetime import datetime
@@ -7,12 +9,14 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 
-def compose(status, session, storage, mode, repo, run_id, ref, now=None):
+def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None):
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     base = f"https://github.com/{repo}"
     run_url = f"{base}/actions/runs/{run_id}"
     login_rejected = session == "login_rejected"
-    if login_rejected:
+    if mode == "mail":
+        title = "邮件连通性测试"
+    elif login_rejected:
         title = "登录被拒绝，请重新扫码"
     elif status == "success":
         title = "任务成功"
@@ -21,13 +25,15 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None):
     else:
         title = "任务失败"
     subject = f"[微信读书] {title} - {now:%Y-%m-%d}"
-    modes = {"verify": "配置验证", "session": "登录会话验证", "normal": "日常任务"}
+    modes = {"verify": "配置验证", "session": "登录会话验证", "normal": "日常任务", "mail": "邮件测试"}
     sessions = {"login_rejected": "服务端拒绝登录", "renewed": "服务端返回了续期凭证",
                 "unconfirmed": "续期未确认（可能是网络或登录问题）"}
     statuses = {"success": "成功", "failure": "失败", "cancelled": "取消", "skipped": "未执行"}
     body = [
         f"结果：{title}",
         f"时间（北京时间）：{now:%Y-%m-%d %H:%M:%S}",
+        f"开始时间（北京时间）：{started or '未获取'}",
+        f"结束时间（北京时间）：{ended or '未获取'}",
         f"类型：{modes.get(mode, '未知')}",
         f"工作流状态：{statuses.get(status, '未知')}",
         f"Cookie：{sessions.get(session, '未验证')}",
@@ -35,6 +41,8 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None):
         f"运行分支：{ref}",
         f"运行日志：{run_url}",
     ]
+    body.extend(stats or ["阅读统计：未查询"])
+    body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认。")
     if status == "success" and mode == "normal":
         body.append("任务执行成功不等于阅读时长已由平台确认，请以官方统计为准。")
     if login_rejected or (status != "success" and session == "unconfirmed"):
@@ -66,33 +74,55 @@ def send():
         raise SystemExit("SMTP configuration incomplete.")
     host = os.getenv("SMTP_HOST") or "smtp.gmail.com"
     port = int(os.getenv("SMTP_PORT") or "465")
+    try:
+        with open(os.getenv("REPORT_PATH", ""), encoding="utf-8") as f:
+            stats = json.load(f)
+    except (OSError, ValueError):
+        stats = None
     subject, body = compose(
         os.getenv("RUN_STATUS", ""), os.getenv("SESSION_STATUS", ""),
         os.getenv("STORAGE_STATUS", ""), os.getenv("RUN_MODE", ""),
         os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
-        os.environ["GITHUB_REF_NAME"],
+        os.environ["GITHUB_REF_NAME"], started=os.getenv("RUN_STARTED", ""),
+        ended=os.getenv("RUN_ENDED", ""), stats=stats,
     )
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = user
     message["To"] = recipient
     message.set_content(body)
-    try:
-        context = ssl.create_default_context()
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=30, context=context) as smtp:
+    context = ssl.create_default_context()
+    ports = [port, 587 if port == 465 else 465] if host == "smtp.gmail.com" and port in (465, 587) else [port]
+    # Retry connection and TLS only; after SMTP submission starts, avoid duplicate mail.
+    for attempt in range(2):
+        for candidate in ports:
+            smtp = None
+            try:
+                if candidate == 465:
+                    smtp = smtplib.SMTP_SSL(host, candidate, timeout=20, context=context)
+                else:
+                    smtp = smtplib.SMTP(host, candidate, timeout=20)
+                    smtp.ehlo()
+                    smtp.starttls(context=context)
+                smtp.ehlo()
+            except (OSError, smtplib.SMTPException) as exc:
+                print(f"SMTP TLS connection {candidate} failed: {type(exc).__name__}")
+                if smtp:
+                    smtp.close()
+                continue
+            try:
+                print(f"SMTP TLS connection {candidate} succeeded.")
                 smtp.login(user, password)
                 smtp.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=30) as smtp:
-                smtp.ehlo()
-                smtp.starttls(context=context)
-                smtp.ehlo()
-                smtp.login(user, password)
-                smtp.send_message(message)
-    except (OSError, smtplib.SMTPException) as exc:
-        raise SystemExit(f"Email delivery failed: {type(exc).__name__}") from None
-    print("Email accepted by SMTP server.")
+                print("Email accepted by SMTP server.")
+                return
+            except (OSError, smtplib.SMTPException) as exc:
+                raise SystemExit(f"SMTP login or delivery failed: {type(exc).__name__}") from None
+            finally:
+                smtp.close()
+        if attempt == 0:
+            time.sleep(5)
+    raise SystemExit("All SMTP TLS connection attempts failed.")
 
 
 if __name__ == "__main__":
