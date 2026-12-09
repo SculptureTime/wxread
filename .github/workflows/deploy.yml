@@ -24,15 +24,28 @@ on:
         description: "只验证真实 Cookie 续期和保存，不执行阅读任务"
         type: boolean
         default: true
+      mail_test:
+        description: "只测试邮件，不执行微信读书任务"
+        type: boolean
+        default: false
 
 jobs:
   deploy:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.mail_test }}
+    outputs:
+      started: ${{ steps.started.outputs.time }}
+      ended: ${{ steps.ended.outputs.time }}
+      session_status: ${{ steps.reading.outputs.session_status }}
+      storage_status: ${{ steps.persist.outcome }}
     runs-on: ubuntu-22.04
     environment: AutoRead  # 指定环境
     permissions:
       contents: read
 
     steps:
+    - name: Record task start
+      id: started
+      run: echo "time=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
 
     - name: Set DNS to Google's DNS
       run: |
@@ -154,23 +167,51 @@ jobs:
           printf '{}' | gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY"
         fi
 
-    - name: Send email notification
+    - name: Record task end
       if: ${{ always() }}
-      env:
-        SMTP_USER: ${{ secrets.SMTP_USER }}
-        SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-        SMTP_TO: ${{ secrets.SMTP_TO }}
-        SMTP_HOST: ${{ vars.SMTP_HOST }}
-        SMTP_PORT: ${{ vars.SMTP_PORT }}
-        RUN_STATUS: ${{ job.status }}
-        SESSION_STATUS: ${{ steps.reading.outputs.session_status }}
-        STORAGE_STATUS: ${{ steps.persist.outcome }}
-        RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'normal' }}
-      run: python3 email_notify.py
+      id: ended
+      run: echo "time=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
+
+  notify:
+    name: Send outcome email
+    needs: [deploy, keepalive-job]
+    if: ${{ always() }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Query official reading statistics (read only)
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.mail_test }}
+        continue-on-error: true
+        env:
+          WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
+          REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
+          REPORT_PATH: ${{ runner.temp }}/reading-report.json
+        run: python3 reading_report.py
+      - name: Send email notification
+        if: ${{ always() }}
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          RUN_STATUS: ${{ github.event_name == 'workflow_dispatch' && inputs.mail_test && 'success' || (needs.keepalive-job.result == 'failure' && 'failure' || needs.deploy.result) }}
+          SESSION_STATUS: ${{ needs.deploy.outputs.session_status }}
+          STORAGE_STATUS: ${{ needs.deploy.outputs.storage_status }}
+          RUN_STARTED: ${{ needs.deploy.outputs.started }}
+          RUN_ENDED: ${{ needs.deploy.outputs.ended }}
+          REPORT_PATH: ${{ runner.temp }}/reading-report.json
+          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'normal' }}
+        run: python3 email_notify.py
 
   keepalive-job:
     name: Keepalive Workflow
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (!inputs.verify_only && !inputs.session_only)) }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (!inputs.verify_only && !inputs.session_only && !inputs.mail_test)) }}
     needs: deploy
     runs-on: ubuntu-latest
     permissions:
