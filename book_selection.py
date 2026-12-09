@@ -43,6 +43,8 @@ def choose_context(ids, contexts_json, captured):
         raise ValueError("REPORT_BOOK_CONTEXTS 必须是 JSON 对象")
     available = {}
     for book_id in candidates:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", book_id):
+            raise ValueError("REPORT_BOOK_ID 含无效书籍 ID")
         expected = web_id(book_id)
         context = contexts.get(book_id)
         if context is None and captured.get("b") == expected:
