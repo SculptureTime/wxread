@@ -6,14 +6,8 @@ concurrency:
 
 on:
   schedule:
-    # 凌晨任务：北京时间每天 01:07（UTC 前一天 17:07），避开 GitHub Actions 整点高峰
-    - cron: '7 17 * * *'
-    # 早间任务：北京时间每天 05:00（UTC 前一天 21:00）
-    #- cron: '0 21 * * *'
-    # 午间任务：北京时间每天 11:40（UTC 03:40）
-    #- cron: '40 3 * * *'
-    # 晚间任务：北京时间每天 22:00（UTC 14:00）
-    #- cron: '0 14 * * *'
+    # 每天北京时间 06:00 启动，之后随机延迟至 06:00–09:00 内，仅执行登录检查和只读提醒。
+    - cron: '0 22 * * *'
   workflow_dispatch:  # 手动触发
     inputs:
       verify_only:
@@ -34,15 +28,38 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.mail_test }}
     outputs:
       started: ${{ steps.started.outputs.time }}
+      goal_minutes: ${{ steps.reminder_window.outputs.goal_minutes }}
       ended: ${{ steps.ended.outputs.time }}
       session_status: ${{ steps.reading.outputs.session_status }}
       storage_status: ${{ steps.persist.outcome }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 210
     environment: AutoRead  # 指定环境
     permissions:
       contents: read
 
     steps:
+    - name: Choose reminder time and real reading goal
+      if: ${{ github.event_name == 'schedule' }}
+      id: reminder_window
+      run: |
+        python3 - <<'PY'
+        import os, random, time
+        from datetime import datetime, timedelta, timezone
+        tz = timezone(timedelta(hours=8))
+        now = datetime.now(tz)
+        start = now.replace(hour=6, minute=0, second=0, microsecond=0)
+        target = start + timedelta(seconds=random.randint(0, 10799))
+        delay = max(0, (target-now).total_seconds())
+        goal = random.randint(120, 240)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"goal_minutes={goal}\n")
+        print(f"Reminder target (UTC+8): {target:%H:%M:%S}; actual reading goal: {goal} min.", flush=True)
+        if now.hour >= 9:
+            print("Scheduled runner started after the requested window; running the reminder late.", flush=True)
+        time.sleep(delay)
+        PY
+
     - name: Record task start
       id: started
       run: echo "time=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_OUTPUT"
@@ -139,7 +156,7 @@ jobs:
         DAILY_TARGET_MINUTES: ${{ vars.DAILY_TARGET_MINUTES }}
         PIN_BOOK: ${{ vars.PIN_BOOK }}
 
-        SESSION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.session_only }}
+        SESSION_ONLY: ${{ github.event_name == 'schedule' || inputs.session_only }}
       run: |
         if [ "$SESSION_ONLY" = "true" ]; then
           python main.py --check-session
@@ -185,11 +202,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Query official reading statistics (read only)
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.mail_test }}
         continue-on-error: true
         env:
           WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
           REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
+          LIST_BOOKS: ${{ github.event_name == 'workflow_dispatch' && inputs.mail_test }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
         run: python3 reading_report.py
       - name: Send email notification
@@ -205,8 +222,9 @@ jobs:
           STORAGE_STATUS: ${{ needs.deploy.outputs.storage_status }}
           RUN_STARTED: ${{ needs.deploy.outputs.started }}
           RUN_ENDED: ${{ needs.deploy.outputs.ended }}
+          READING_GOAL_MIN: ${{ needs.deploy.outputs.goal_minutes }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
-          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'normal' }}
+          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'reminder' }}
         run: python3 email_notify.py
 
   keepalive-job:
