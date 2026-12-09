@@ -1,0 +1,40 @@
+name: Notification regression
+on:
+  push:
+    branches: [fix/cookie-session]
+    paths:
+      - '.github/workflows/notification-regression.yml'
+      - '.github/workflows/deploy.yml'
+      - 'email_notify.py'
+      - 'reading_report.py'
+      - 'tests/test_email_notify.py'
+      - 'tests/test_reading_report.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compile changed modules
+        run: python3 -m py_compile main.py email_notify.py reading_report.py
+      - name: Test notification outcomes
+        run: python3 -m unittest discover -s tests -p test_email_notify.py -v
+      - name: Test read-only report selection
+        run: python3 -m unittest discover -s tests -p test_reading_report.py -v
+      - name: Verify production status wiring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          yml = Path('.github/workflows/deploy.yml').read_text()
+          status = next(x for x in yml.splitlines() if x.strip().startswith('RUN_STATUS:'))
+          assert 'steps.report' not in status
+          assert 'needs.deploy.result' in status
+          assert 'REPORT_STATUS:' in yml
+          assert 'ACCEPTED_BOOK_IDS:' in yml
+          print('Task outcome and report outcome are independent.')
+          PY
