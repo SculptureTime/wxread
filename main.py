@@ -1,6 +1,7 @@
 # main.py 主逻辑：包括字段拼接、模拟请求
 import json
 import os
+import sys
 import time
 import random
 import logging
@@ -346,6 +347,32 @@ def main():
     else:
         logging.info("未配置推送渠道，跳过推送。")
 
+def check_session():
+    """Test session renewal and persistence without reporting reading activity."""
+    setup_logging()
+    if not COOKIE_STATE.path:
+        raise SystemExit("未配置持久化路径，无法测试会话保存。")
+    if not cookies.get("wr_skey") or not cookies.get("wr_vid"):
+        raise SystemExit("缺少初始登录凭证。")
+    initial = dict(cookies)
+    if COOKIE_STATE.load():
+        logging.info("跨次读取验证通过：已加载先前保存的登录状态。")
+    else:
+        logging.info("本次使用初始登录配置，尚未验证跨次读取。")
+    if not renew_session():
+        raise SystemExit("服务端未返回可接受的续期 Cookie；本次未验证成功。")
+    if not COOKIE_STATE.saved:
+        raise SystemExit("续期成功，但本地状态写入失败。")
+    reloaded = dict(initial)
+    if not CookieState(COOKIE_STATE.path, reloaded).load() or reloaded != cookies:
+        raise SystemExit("本地状态回读校验失败。")
+    logging.info("服务端续期及本地状态回读校验通过（不输出凭证）。")
+
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--check-session"]:
+        check_session()
+    elif sys.argv[1:]:
+        raise SystemExit("不支持的命令行参数。")
+    else:
+        main()
