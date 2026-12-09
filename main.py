@@ -207,6 +207,7 @@ def main():
     else:
         logging.info("未配置 PIN_BOOK，沿用随机书籍/章节。")
 
+    accepted_books = set()
     index = 1
     last_time = int(time.time()) - 30
     synckey_repair_attempts = 0
@@ -266,6 +267,12 @@ def main():
                 read_fail_attempts = 0
                 last_time = this_time
                 index += 1
+                # Record accepted request IDs for accurate reporting; do not change the payload.
+                accepted_books.add(str(payload['b']))
+                output = os.getenv('GITHUB_OUTPUT')
+                if output:
+                    with open(output, 'a', encoding='utf-8') as f:
+                        f.write('accepted_book_ids=' + json.dumps(sorted(accepted_books), ensure_ascii=True) + '\n')
                 time.sleep(30)
                 refresh_print(f"阅读进度: 第 {min(index, planned_rounds + 1) - 1}/{planned_rounds} 次，已完成 {(index - 1) * 0.5:.1f} 分钟")
 
