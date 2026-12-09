@@ -41,6 +41,12 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         f"运行分支：{ref}",
         f"运行日志：{run_url}",
     ]
+    if started and ended:
+        try:
+            elapsed = max(0, int((datetime.fromisoformat(ended) - datetime.fromisoformat(started)).total_seconds()))
+            body.append(f"任务执行耗时：{elapsed // 3600}小时{elapsed % 3600 // 60}分钟{elapsed % 60}秒（非阅读时长）")
+        except ValueError:
+            pass
     body.extend(stats or ["阅读统计：未查询"])
     body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认。")
     if status == "success" and mode == "normal":
