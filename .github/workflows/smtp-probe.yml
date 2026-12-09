@@ -1,0 +1,36 @@
+name: Gmail SMTP connectivity
+on:
+  push:
+    branches: [fix/cookie-session]
+    paths: ['.github/workflows/smtp-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 3
+    steps:
+      - name: Check Gmail SMTP TLS endpoints without credentials
+        run: |
+          python3 - <<'PY'
+          import smtplib, ssl
+          ctx = ssl.create_default_context()
+          ok = False
+          for port in (465, 587):
+              try:
+                  if port == 465:
+                      with smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=15, context=ctx) as smtp:
+                          smtp.ehlo()
+                  else:
+                      with smtplib.SMTP("smtp.gmail.com", port, timeout=15) as smtp:
+                          smtp.ehlo()
+                          smtp.starttls(context=ctx)
+                          smtp.ehlo()
+                  print(f"Gmail SMTP {port}: TLS and EHLO OK")
+                  ok = True
+              except (OSError, smtplib.SMTPException) as exc:
+                  print(f"Gmail SMTP {port}: {type(exc).__name__}")
+          if not ok:
+              raise SystemExit("Neither Gmail SMTP endpoint was reachable.")
+          PY
