@@ -15,6 +15,19 @@ class EmailNotificationTest(unittest.TestCase):
         self.assertIn("https://github.com/example/wxread/actions/runs/123", body)
         self.assertNotIn("重新登录及恢复步骤", body)
 
+    def test_timing_and_statistics(self):
+        subject, body = compose("success", "renewed", "success", "normal",
+                                "example/wxread", "123", "main",
+                                now=datetime(2026, 12, 9, 9, 30),
+                                started="2026-12-09 07:00:00",
+                                ended="2026-12-09 09:30:00",
+                                stats=["指定统计书籍：示例", "最后阅读进度（官方）：42%"])
+        self.assertIn("开始时间（北京时间）：2026-12-09 07:00:00", body)
+        self.assertIn("结束时间（北京时间）：2026-12-09 09:30:00", body)
+        self.assertIn("2小时30分钟0秒（非阅读时长）", body)
+        self.assertIn("42%", body)
+        self.assertIn("无法确认", body)
+
     def test_login_rejection(self):
         subject, body = self.compose("failure", "login_rejected", "success")
         self.assertIn("重新扫码", subject)
