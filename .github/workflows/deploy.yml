@@ -161,7 +161,7 @@ jobs:
         DAILY_TARGET_MINUTES: ${{ vars.DAILY_TARGET_MINUTES }}
         PIN_BOOK: ${{ vars.PIN_BOOK }}
 
-      run: python main.py --check-session
+      run: python main.py
 
     - name: Persist session state in GitHub Secrets
       id: persist
