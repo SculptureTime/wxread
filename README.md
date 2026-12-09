@@ -24,6 +24,22 @@ volumes:
 - 服务端撤销登录或凭证强制到期时，仍必须重新登录；脚本并不能保证永久有效。
 - 本地离线测试：`python -m unittest discover -s tests -v`。
 
+## 邮件通知（GitHub Actions）
+
+日常任务及手动验证结束后发送一次邮件，包含运行状态、Cookie 续期状态、Secrets 保存步骤及日志链接。登录明确被拒绝时附上扫码、复制 cURL、更新 Secret、会话检查及恢复定时任务步骤。邮件不包含任何凭证值。网络异常与登录拒绝分别处理，邮件不会将脚本成功误称为平台阅读时长已确认。
+
+在 Settings → Secrets and variables → Actions 的 Repository secrets 中设置：
+
+| Secret | 用途 |
+| --- | --- |
+| SMTP_USER | 发件邮箱完整地址 |
+| SMTP_PASSWORD | 邮箱 SMTP 专用授权码 / 应用密码，不是网页登录密码 |
+| SMTP_TO | 收件邮箱，可省略（默认发给 SMTP_USER） |
+
+Variables 中可选设置 SMTP_HOST 和 SMTP_PORT，默认 smtp.gmail.com / 465（SSL）；587 使用 STARTTLS。使用其他邮箱请按该邮箱官方 SMTP 配置填写。Gmail 应用密码需要开启两步验证：https://myaccount.google.com/apppasswords 。建议使用单独的通知邮箱，避免给持有仓库写权限的人暴露主邮箱权限。
+
+配置后手动运行 wxread 工作流，选择测试分支并保持 verify_only=false、session_only=true，即可同时测试真实会话及邮件发送，不执行阅读任务。两者都未配置时跳过邮件；若仅配置部分字段则报错。SMTP 发送失败显示在 Actions 日志中；请另行启用 GitHub 原生失败通知作为备用。定时工作流只在默认分支生效，未经验证不自动合并。
+
 ## 项目介绍 📚
 
 这个脚本主要是为了在微信读书的阅读**挑战赛中刷时长**和**保持天数**。由于本人偶尔看书时未能及时签到，导致入场费打了水漂。网上找了一些，发现高赞的自动阅读需要挂阅读器模拟或者用ADB模拟，实现一点也不优雅。因此，我决定编写一个自动化脚本。通过对官网接口的抓包和JS逆向分析实现。
