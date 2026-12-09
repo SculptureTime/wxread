@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 
-def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None):
+def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None, selected_book_id=''):
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     base = f"https://github.com/{repo}"
     run_url = f"{base}/actions/runs/{run_id}"
@@ -54,7 +54,10 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         body.append(f"今日实际阅读建议目标：{goal_minutes // 60}小时{goal_minutes % 60}分钟（提醒目标，不自动上报阅读时长）")
     if accepted_books:
         body.append("主程序已获成功响应的网页端书籍标识：" + ", ".join(accepted_books))
-        body.append("网页端标识与官方统计 bookId 不是同一格式；以下统计书籍不代表主程序处理的书籍。")
+        if selected_book_id:
+            body.append(f"本次主程序选择的官方 bookId：{selected_book_id}；统计查询使用同一本书。")
+        else:
+            body.append("网页端标识与官方统计 bookId 不是同一格式；以下统计书籍不代表主程序处理的书籍。")
     else:
         body.append("主程序书籍标识：未记录成功响应")
     body.extend(stats or ["阅读统计：未查询"])
@@ -111,7 +114,7 @@ def send():
         ended=os.getenv("RUN_ENDED", ""), stats=stats,
         goal_minutes=int(os.environ["READING_GOAL_MIN"]) if os.getenv("READING_GOAL_MIN", "").isdigit() else None,
         report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
-        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""), accepted_books=accepted_books,
+        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""), accepted_books=accepted_books, selected_book_id=os.getenv("SELECTED_BOOK_ID", ""),
     )
     message = EmailMessage()
     message["Subject"] = subject
