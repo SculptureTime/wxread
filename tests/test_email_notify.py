@@ -28,6 +28,25 @@ class EmailNotificationTest(unittest.TestCase):
         self.assertIn("42%", body)
         self.assertIn("无法确认", body)
 
+    def test_incomplete_report_does_not_fail_successful_task(self):
+        subject, body = compose("success", "renewed", "success", "normal",
+                                "example/wxread", "123", "main",
+                                stats=["最后阅读进度：未知"],
+                                report_status="partial", main_status="success",
+                                keepalive_status="success")
+        self.assertIn("任务成功", subject)
+        self.assertIn("主任务状态：成功", body)
+        self.assertIn("部分数据缺失，不影响主任务结果", body)
+        self.assertNotIn("重新登录及恢复步骤", body)
+
+    def test_failed_report_does_not_hide_failed_task(self):
+        subject, body = compose("failure", "renewed", "success", "normal",
+                                "example/wxread", "123", "main",
+                                report_status="failure", main_status="failure")
+        self.assertIn("任务失败", subject)
+        self.assertIn("主任务状态：失败", body)
+        self.assertIn("查询失败，不影响主任务结果", body)
+
     def test_login_rejection(self):
         subject, body = self.compose("failure", "login_rejected", "success")
         self.assertIn("重新扫码", subject)
