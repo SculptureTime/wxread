@@ -135,6 +135,7 @@ jobs:
         fi
 
     - name: Persist session state in GitHub Secrets
+      id: persist
       if: ${{ !cancelled() && (steps.reading.outcome == 'success' || steps.reading.outcome == 'failure') }}
       env:
         GH_TOKEN: ${{ secrets.WXREAD_SECRET_TOKEN }}
@@ -152,6 +153,20 @@ jobs:
         elif [ -n "$WXREAD_SESSION_STATE" ] && [ "$WXREAD_SESSION_STATE" != "{}" ]; then
           printf '{}' | gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY"
         fi
+
+    - name: Send email notification
+      if: ${{ always() }}
+      env:
+        SMTP_USER: ${{ secrets.SMTP_USER }}
+        SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+        SMTP_TO: ${{ secrets.SMTP_TO }}
+        SMTP_HOST: ${{ vars.SMTP_HOST }}
+        SMTP_PORT: ${{ vars.SMTP_PORT }}
+        RUN_STATUS: ${{ job.status }}
+        SESSION_STATUS: ${{ steps.reading.outputs.session_status }}
+        STORAGE_STATUS: ${{ steps.persist.outcome }}
+        RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'normal' }}
+      run: python3 email_notify.py
 
   keepalive-job:
     name: Keepalive Workflow
