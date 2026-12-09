@@ -113,12 +113,12 @@ def stop_login_expired():
     raise RuntimeError(message)
 
 
-def fix_no_synckey():
+def fix_no_synckey(book_id=None):
     response = requests.post(
         FIX_SYNCKEY_URL,
         headers=headers,
         cookies=cookies,
-        data=json.dumps({"bookIds":["3300060341"]}, separators=(',', ':')),
+        data=json.dumps({"bookIds":[book_id or "3300060341"]}, separators=(',', ':')),
         timeout=REQUEST_TIMEOUT,
     )
     response.raise_for_status()
@@ -323,7 +323,7 @@ def main():
                     SYNCKEY_REPAIR_LIMIT,
                 )
                 try:
-                    fix_no_synckey()
+                    fix_no_synckey(selected_id)
                 except requests.RequestException as exc:
                     ERROR_CODE = f"synckey 修复请求失败：{exc}"
                     logging.error(ERROR_CODE)
