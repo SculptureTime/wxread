@@ -19,6 +19,10 @@ on:
       verify_only:
         description: "仅检查配置、离线测试和 Secrets 写权限，不执行阅读任务"
         type: boolean
+        default: false
+      session_only:
+        description: "只验证真实 Cookie 续期和保存，不执行阅读任务"
+        type: boolean
         default: true
 
 jobs:
@@ -100,6 +104,9 @@ jobs:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(state)
+            print("Restored encrypted repository secret to temporary session file (values hidden).")
+        else:
+            print("No previous session state available.")
         PY
 
     - name: Run deployment script
@@ -119,8 +126,13 @@ jobs:
         DAILY_TARGET_MINUTES: ${{ vars.DAILY_TARGET_MINUTES }}
         PIN_BOOK: ${{ vars.PIN_BOOK }}
 
+        SESSION_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.session_only }}
       run: |
-        python main.py
+        if [ "$SESSION_ONLY" = "true" ]; then
+          python main.py --check-session
+        else
+          python main.py
+        fi
 
     - name: Persist session state in GitHub Secrets
       if: ${{ !cancelled() && (steps.reading.outcome == 'success' || steps.reading.outcome == 'failure') }}
@@ -136,13 +148,14 @@ jobs:
         file="$RUNNER_TEMP/.wxread-session.json"
         if [ -f "$file" ]; then
           gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY" < "$file"
+          echo "Session state saved to repository Secrets (values hidden)."
         elif [ -n "$WXREAD_SESSION_STATE" ] && [ "$WXREAD_SESSION_STATE" != "{}" ]; then
           printf '{}' | gh secret set WXREAD_SESSION_STATE --repo "$GITHUB_REPOSITORY"
         fi
 
   keepalive-job:
     name: Keepalive Workflow
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || !inputs.verify_only) }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (!inputs.verify_only && !inputs.session_only)) }}
     needs: deploy
     runs-on: ubuntu-latest
     permissions:
