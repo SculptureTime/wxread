@@ -1,6 +1,7 @@
 """Read-only official WeRead statistics for private email reports."""
 import json
 import os
+import random
 from datetime import datetime, timezone, timedelta
 from urllib.request import Request, urlopen
 
@@ -30,10 +31,17 @@ def duration(seconds):
     return f"{n // 3600}小时{n % 3600 // 60}分钟{n % 60}秒"
 
 
+def select_book_id(value):
+    """Choose uniformly among unique, nonempty configured IDs."""
+    ids = list(dict.fromkeys(part.strip() for part in value.replace('，', ',').split(',') if part.strip()))
+    return random.choice(ids) if ids else ""
+
+
 def report(key, book_id=""):
     if not key:
         return ["官方阅读时长：未查询（未配置 WEREAD_API_KEY）",
                 "书名和进度：未查询（未配置 WEREAD_API_KEY）"]
+    book_id = select_book_id(book_id)
     lines = []
     try:
         data = query(key, "/readdata/detail", mode="weekly", baseTime=0)
@@ -65,6 +73,7 @@ def report(key, book_id=""):
         info = query(key, "/book/info", bookId=book_id)
         title = info.get("title") or "未知书名"
         lines.append(f"{label}：{title}")
+        lines.append(f"本次统计书籍 ID：{book_id}")
         progress = query(key, "/book/getprogress", bookId=book_id).get("book", {})
         p = progress.get("progress")
         lines.append(f"最后阅读进度（官方）：{p}%" if isinstance(p, int) and 0 <= p <= 100
@@ -94,7 +103,7 @@ def list_books(key):
         return ["书架电子书 ID（只读；仅发到配置的收件邮箱）：",
                 *[f"{title} | {book_id}" for book_id, title in items[:100]],
                 *([f"仅列前100本，共{len(items)}本。"] if len(items) > 100 else []),
-                "复制目标书籍右侧 ID 到 Repository Variables 的 REPORT_BOOK_ID。"]
+                "复制目标书籍右侧 ID 到 Repository Variables 的 REPORT_BOOK_ID；多个 ID 用逗号分隔。"]
     except Exception:
         return ["书籍 ID 查询失败，请检查官方 API Key。"]
 
