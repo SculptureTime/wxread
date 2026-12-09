@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 
-def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status=''):
+def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status='', accepted_books=None):
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     base = f"https://github.com/{repo}"
     run_url = f"{base}/actions/runs/{run_id}"
@@ -52,6 +52,11 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
             pass
     if goal_minutes is not None:
         body.append(f"今日实际阅读建议目标：{goal_minutes // 60}小时{goal_minutes % 60}分钟（提醒目标，不自动上报阅读时长）")
+    if accepted_books:
+        body.append("主程序已获成功响应的网页端书籍标识：" + ", ".join(accepted_books))
+        body.append("网页端标识与官方统计 bookId 不是同一格式；以下统计书籍不代表主程序处理的书籍。")
+    else:
+        body.append("主程序书籍标识：未记录成功响应")
     body.extend(stats or ["阅读统计：未查询"])
     if report_status in ("partial", "failure"):
         body.append("部分官方统计未取得，未知不等于零，也不代表主任务失败。")
@@ -92,6 +97,12 @@ def send():
             stats = json.load(f)
     except (OSError, ValueError):
         stats = None
+    try:
+        accepted_books = json.loads(os.getenv("ACCEPTED_BOOK_IDS") or "[]")
+        if not isinstance(accepted_books, list) or not all(isinstance(v, str) for v in accepted_books):
+            accepted_books = []
+    except ValueError:
+        accepted_books = []
     subject, body = compose(
         os.getenv("RUN_STATUS", ""), os.getenv("SESSION_STATUS", ""),
         os.getenv("STORAGE_STATUS", ""), os.getenv("RUN_MODE", ""),
@@ -100,7 +111,7 @@ def send():
         ended=os.getenv("RUN_ENDED", ""), stats=stats,
         goal_minutes=int(os.environ["READING_GOAL_MIN"]) if os.getenv("READING_GOAL_MIN", "").isdigit() else None,
         report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
-        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""),
+        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""), accepted_books=accepted_books,
     )
     message = EmailMessage()
     message["Subject"] = subject
