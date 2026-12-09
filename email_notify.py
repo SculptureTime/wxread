@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
 
-def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None):
+def compose(status, session, storage, mode, repo, run_id, ref, now=None, started='', ended='', stats=None, goal_minutes=None, report_status='', main_status='', keepalive_status=''):
     now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
     base = f"https://github.com/{repo}"
     run_url = f"{base}/actions/runs/{run_id}"
@@ -36,6 +36,9 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         f"结束时间（北京时间）：{ended or '未获取'}",
         f"类型：{modes.get(mode, '未知')}",
         f"工作流状态：{statuses.get(status, '未知')}",
+        f"主任务状态：{statuses.get(main_status or status, '未知')}",
+        f"统计查询状态：{ {'complete': '完整', 'partial': '部分数据缺失，不影响主任务结果', 'failure': '查询失败，不影响主任务结果', 'skipped': '未执行'}.get(report_status, '未确认')}",
+        f"Keepalive：{statuses.get(keepalive_status, '未确认')}",
         f"Cookie：{sessions.get(session, '未验证')}",
         f"凭证保存步骤：{statuses.get(storage, '未执行')}",
         f"运行分支：{ref}",
@@ -50,6 +53,8 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
     if goal_minutes is not None:
         body.append(f"今日实际阅读建议目标：{goal_minutes // 60}小时{goal_minutes % 60}分钟（提醒目标，不自动上报阅读时长）")
     body.extend(stats or ["阅读统计：未查询"])
+    if report_status in ("partial", "failure"):
+        body.append("部分官方统计未取得，未知不等于零，也不代表主任务失败。")
     body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认。")
     if status == "success" and mode == "normal":
         body.append("任务执行成功不等于阅读时长已由平台确认，请以官方统计为准。")
@@ -63,7 +68,7 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
             f"4. 打开 {base}/settings/secrets/actions ，编辑 WXREAD_CURL_BASH，粘贴完整 cURL 并保存。",
             "   不要发送 cURL、Cookie 或令牌给任何人。不要修改 WXREAD_SECRET_TOKEN；WXREAD_SESSION_STATE 由程序维护。",
             f"5. 打开 {base}/actions ，选择 wxread → Run workflow，选择 {ref}，不勾选 verify_only，勾选 session_only，再运行一次会话检查。",
-            "6. 确认续期和保存成功后，默认分支已启用的定时阅读提醒及登录检查会在下一次计划时间继续执行；无需手动删除旧状态。若仍在测试分支，则尚未启用正式定时任务。",
+            "6. 确认续期和保存成功后，默认分支已启用的定时阅读提醒及登录检查会在下一次计划时间继续执行；无需手动删除旧状态。定时任务以仓库当前默认分支为准。",
         ]
     elif status != "success":
         body += ["", "请先打开运行日志确认失败步骤。网络异常或 Secrets 写入失败不代表微信登录失效。",
@@ -94,6 +99,8 @@ def send():
         os.environ["GITHUB_REF_NAME"], started=os.getenv("RUN_STARTED", ""),
         ended=os.getenv("RUN_ENDED", ""), stats=stats,
         goal_minutes=int(os.environ["READING_GOAL_MIN"]) if os.getenv("READING_GOAL_MIN", "").isdigit() else None,
+        report_status=os.getenv("REPORT_STATUS", ""), main_status=os.getenv("MAIN_STATUS", ""),
+        keepalive_status=os.getenv("KEEPALIVE_STATUS", ""),
     )
     message = EmailMessage()
     message["Subject"] = subject
