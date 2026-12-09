@@ -5,6 +5,9 @@ concurrency:
   cancel-in-progress: false   # 避免取消正在写入会话状态的任务
 
 on:
+  push:
+    branches: [fix/cookie-session]
+    paths: ['.github/workflows/deploy.yml']
   schedule:
     # 每天北京时间 06:00 启动，之后随机延迟至 06:00–09:00 内，仅执行登录检查和只读提醒。
     - cron: '0 22 * * *'
@@ -15,7 +18,7 @@ on:
         type: boolean
         default: false
       session_only:
-        description: "只验证真实 Cookie 续期和保存，不执行阅读任务"
+        description: "登录会话验证（所有模式均不执行模拟阅读）"
         type: boolean
         default: true
       mail_test:
@@ -40,8 +43,9 @@ jobs:
 
     steps:
     - name: Choose reminder time and real reading goal
-      if: ${{ github.event_name == 'schedule' }}
       id: reminder_window
+      env:
+        EVENT_NAME: ${{ github.event_name }}
       run: |
         python3 - <<'PY'
         import os, random, time
@@ -49,13 +53,14 @@ jobs:
         tz = timezone(timedelta(hours=8))
         now = datetime.now(tz)
         start = now.replace(hour=6, minute=0, second=0, microsecond=0)
-        target = start + timedelta(seconds=random.randint(0, 10799))
-        delay = max(0, (target-now).total_seconds())
+        scheduled = os.environ['EVENT_NAME'] == 'schedule'
+        target = start + timedelta(seconds=random.randint(0, 10799)) if scheduled else now
+        delay = max(0, (target-now).total_seconds()) if scheduled else 0
         goal = random.randint(120, 240)
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             f.write(f"goal_minutes={goal}\n")
         print(f"Reminder target (UTC+8): {target:%H:%M:%S}; actual reading goal: {goal} min.", flush=True)
-        if now.hour >= 9:
+        if scheduled and now.hour >= 9:
             print("Scheduled runner started after the requested window; running the reminder late.", flush=True)
         time.sleep(delay)
         PY
@@ -139,7 +144,7 @@ jobs:
             print("No previous session state available.")
         PY
 
-    - name: Run deployment script
+    - name: Check login session (no reading activity)
       if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
       id: reading
       env:
@@ -156,13 +161,7 @@ jobs:
         DAILY_TARGET_MINUTES: ${{ vars.DAILY_TARGET_MINUTES }}
         PIN_BOOK: ${{ vars.PIN_BOOK }}
 
-        SESSION_ONLY: ${{ github.event_name == 'schedule' || inputs.session_only }}
-      run: |
-        if [ "$SESSION_ONLY" = "true" ]; then
-          python main.py --check-session
-        else
-          python main.py
-        fi
+      run: python main.py --check-session
 
     - name: Persist session state in GitHub Secrets
       id: persist
@@ -202,13 +201,27 @@ jobs:
         with:
           persist-credentials: false
       - name: Query official reading statistics (read only)
+        id: report
         continue-on-error: true
         env:
           WEREAD_API_KEY: ${{ secrets.WEREAD_API_KEY }}
           REPORT_BOOK_ID: ${{ vars.REPORT_BOOK_ID }}
           LIST_BOOKS: ${{ github.event_name == 'workflow_dispatch' && inputs.mail_test }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
-        run: python3 reading_report.py
+        run: |
+          python3 reading_report.py
+          python3 - <<'PY'
+          import os, json
+          with open(os.environ['REPORT_PATH'], encoding='utf-8') as f:
+              lines = json.load(f)
+          if os.environ.get('LIST_BOOKS') == 'true':
+              ok = any(line.startswith('书架电子书 ID') for line in lines)
+          else:
+              ok = any(line.startswith('今日账号累计阅读/收听时长（官方）：') for line in lines) and any(line.startswith('本次统计书籍 ID：') for line in lines) and any(line.startswith('最后阅读进度（官方）：') for line in lines)
+          print('Official read-only report: ' + ('verified' if ok else 'incomplete (see private email)'))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('verified=' + str(ok).lower() + '\n')
+          PY
       - name: Send email notification
         if: ${{ always() }}
         env:
@@ -217,14 +230,14 @@ jobs:
           SMTP_TO: ${{ secrets.SMTP_TO }}
           SMTP_HOST: ${{ vars.SMTP_HOST }}
           SMTP_PORT: ${{ vars.SMTP_PORT }}
-          RUN_STATUS: ${{ github.event_name == 'workflow_dispatch' && inputs.mail_test && 'success' || (needs.keepalive-job.result == 'failure' && 'failure' || needs.deploy.result) }}
+          RUN_STATUS: ${{ (steps.report.outputs.verified != 'true' && 'failure') || (github.event_name == 'workflow_dispatch' && inputs.mail_test && 'success') || (needs.keepalive-job.result == 'failure' && 'failure' || needs.deploy.result) }}
           SESSION_STATUS: ${{ needs.deploy.outputs.session_status }}
           STORAGE_STATUS: ${{ needs.deploy.outputs.storage_status }}
           RUN_STARTED: ${{ needs.deploy.outputs.started }}
           RUN_ENDED: ${{ needs.deploy.outputs.ended }}
           READING_GOAL_MIN: ${{ needs.deploy.outputs.goal_minutes }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
-          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'normal') || 'reminder' }}
+          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'reminder') || 'reminder' }}
         run: python3 email_notify.py
 
   keepalive-job:
