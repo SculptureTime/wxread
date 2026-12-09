@@ -9,6 +9,8 @@ import hashlib
 import requests
 import urllib.parse
 from cookie_state import CookieState
+from book_selection import choose_context, verify_chapter
+from reading_report import query as query_official
 from push import push
 from log_utils import setup_logging
 from config import (
@@ -191,9 +193,22 @@ def main():
                 SECONDS_PER_ROUND,
             )
 
-    # PIN_BOOK=1 时只读抓包里的书；默认沿用原来的随机书籍逻辑
+    # Explicit allowlist takes precedence over legacy selection.
     payload = dict(data)
-    if PIN_BOOK:
+    selected_id, selected_context = choose_context(
+        os.getenv('REPORT_BOOK_ID', ''), os.getenv('REPORT_BOOK_CONTEXTS', ''), PIN_DATA)
+    if selected_id:
+        if not WEREAD_API_KEY:
+            raise RuntimeError('指定书籍需要 WEREAD_API_KEY 校验章节归属。')
+        catalog = query_official(WEREAD_API_KEY, '/book/chapterinfo', bookId=selected_id)
+        verify_chapter(selected_id, selected_context, catalog.get('chapters'))
+        payload.update(selected_context)
+        output = os.getenv('GITHUB_OUTPUT')
+        if output:
+            with open(output, 'a', encoding='utf-8') as f:
+                f.write('selected_book_id=' + selected_id + '\n')
+        logging.info('已从指定书单选择并验证一本书。')
+    elif PIN_BOOK:
         if not PIN_DATA.get('b') or not PIN_DATA.get('c'):
             ERROR_CODE = (
                 "已配置 PIN_BOOK=1，但未能从 WXREAD_CURL_BASH 解析到书籍 b/c，"
@@ -216,7 +231,7 @@ def main():
 
     while index <= planned_rounds:
         payload.pop('s', None)
-        if not PIN_BOOK:
+        if not PIN_BOOK and not selected_id:
             payload['b'] = random.choice(book)
             payload['c'] = random.choice(chapter)
         this_time = int(time.time())
@@ -228,7 +243,7 @@ def main():
         payload['s'] = cal_hash(encode_data(payload))
 
         refresh_print(f"阅读进度: 第 {index}/{planned_rounds} 次，已完成 {(index - 1) * 0.5:.1f} 分钟")
-        logging.debug("data: %s", payload)
+        logging.debug("Reading request prepared")
         try:
             response = requests.post(
                 READ_URL,
