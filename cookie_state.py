@@ -16,6 +16,7 @@ class CookieState:
             json.dumps(cookies, sort_keys=True).encode("utf-8")
         ).hexdigest()
         self.expiries = {}
+        self.saved = False
 
     def load(self):
         if not self.path:
@@ -43,6 +44,7 @@ class CookieState:
             self.cookies.update(saved)
             self.expiries = expiries
             logging.info("已加载本地 Cookie 状态。")
+            return True
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError, KeyError):
@@ -74,6 +76,7 @@ class CookieState:
         return True
 
     def save(self):
+        self.saved = False
         if not self.path:
             return
         tmp = None
@@ -89,6 +92,7 @@ class CookieState:
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
             tmp = None
+            self.saved = True
         except OSError:
             logging.warning("无法保存本地 Cookie 状态，当前进程仍可使用。")
         finally:
