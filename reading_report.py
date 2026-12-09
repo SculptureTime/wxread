@@ -82,7 +82,28 @@ def report(key, book_id=""):
     return lines
 
 
+def list_books(key):
+    if not key:
+        return ["书籍 ID 查询：未配置 WEREAD_API_KEY"]
+    try:
+        books = query(key, "/shelf/sync").get("books", [])
+        items = [(str(b["bookId"]), str(b.get("title") or "未知书名"))
+                 for b in books if isinstance(b, dict) and b.get("bookId")]
+        if not items:
+            return ["书架中暂无可查询电子书。"]
+        return ["书架电子书 ID（只读；仅发到配置的收件邮箱）：",
+                *[f"{title} | {book_id}" for book_id, title in items[:100]],
+                *([f"仅列前100本，共{len(items)}本。"] if len(items) > 100 else []),
+                "复制目标书籍右侧 ID 到 Repository Variables 的 REPORT_BOOK_ID。"]
+    except Exception:
+        return ["书籍 ID 查询失败，请检查官方 API Key。"]
+
+
 if __name__ == "__main__":
-    lines = report(os.getenv("WEREAD_API_KEY", ""), os.getenv("REPORT_BOOK_ID", "").strip())
+    key = os.getenv("WEREAD_API_KEY", "")
+    if os.getenv("LIST_BOOKS") == "true":
+        lines = list_books(key)
+    else:
+        lines = report(key, os.getenv("REPORT_BOOK_ID", "").strip())
     with open(os.environ["REPORT_PATH"], "w", encoding="utf-8") as f:
         json.dump(lines, f, ensure_ascii=False)
