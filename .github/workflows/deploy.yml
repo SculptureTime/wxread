@@ -5,9 +5,6 @@ concurrency:
   cancel-in-progress: false   # 避免取消正在写入会话状态的任务
 
 on:
-  push:
-    branches: [fix/cookie-session]
-    paths: ['.github/workflows/deploy.yml']
   schedule:
     # 每天北京时间 06:00 启动，之后随机延迟至 06:00–09:00 内，仅执行登录检查和只读提醒。
     - cron: '0 22 * * *'
@@ -34,6 +31,8 @@ jobs:
       goal_minutes: ${{ steps.reminder_window.outputs.goal_minutes }}
       ended: ${{ steps.ended.outputs.time }}
       session_status: ${{ steps.reading.outputs.session_status }}
+      main_status: ${{ steps.reading.outcome }}
+      accepted_book_ids: ${{ steps.reading.outputs.accepted_book_ids }}
       storage_status: ${{ steps.persist.outcome }}
     runs-on: ubuntu-22.04
     timeout-minutes: 210
@@ -144,7 +143,7 @@ jobs:
             print("No previous session state available.")
         PY
 
-    - name: Check login session (no reading activity)
+    - name: Run main program
       if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify_only }}
       id: reading
       env:
@@ -230,14 +229,18 @@ jobs:
           SMTP_TO: ${{ secrets.SMTP_TO }}
           SMTP_HOST: ${{ vars.SMTP_HOST }}
           SMTP_PORT: ${{ vars.SMTP_PORT }}
-          RUN_STATUS: ${{ (steps.report.outputs.verified != 'true' && 'failure') || (github.event_name == 'workflow_dispatch' && inputs.mail_test && 'success') || (needs.keepalive-job.result == 'failure' && 'failure' || needs.deploy.result) }}
+          RUN_STATUS: ${{ (github.event_name == 'workflow_dispatch' && inputs.mail_test && 'success') || (needs.keepalive-job.result == 'failure' && 'failure' || needs.deploy.result) }}
+          MAIN_STATUS: ${{ needs.deploy.outputs.main_status || needs.deploy.result }}
+          REPORT_STATUS: ${{ steps.report.outcome == 'failure' && 'failure' || steps.report.outputs.verified == 'true' && 'complete' || steps.report.outcome == 'skipped' && 'skipped' || 'partial' }}
+          KEEPALIVE_STATUS: ${{ needs.keepalive-job.result }}
+          ACCEPTED_BOOK_IDS: ${{ needs.deploy.outputs.accepted_book_ids }}
           SESSION_STATUS: ${{ needs.deploy.outputs.session_status }}
           STORAGE_STATUS: ${{ needs.deploy.outputs.storage_status }}
           RUN_STARTED: ${{ needs.deploy.outputs.started }}
           RUN_ENDED: ${{ needs.deploy.outputs.ended }}
           READING_GOAL_MIN: ${{ needs.deploy.outputs.goal_minutes }}
           REPORT_PATH: ${{ runner.temp }}/reading-report.json
-          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || inputs.session_only && 'session' || 'reminder') || 'reminder' }}
+          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.mail_test && 'mail' || inputs.verify_only && 'verify' || 'normal') || 'normal' }}
         run: python3 email_notify.py
 
   keepalive-job:
