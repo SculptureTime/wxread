@@ -60,11 +60,17 @@ class EmailNotificationTest(unittest.TestCase):
 
     def test_login_rejection(self):
         subject, body = self.compose("failure", "login_rejected", "success")
-        self.assertIn("重新扫码", subject)
+        self.assertIn("请检查项目凭证", subject)
         for part in ("https://weread.qq.com/", "Copy as cURL (bash)", "WXREAD_CURL_BASH",
                      "https://github.com/example/wxread/settings/secrets/actions",
                      "session_only", "下一次计划时间"):
             self.assertIn(part, body)
+
+    def test_read_rejection_does_not_require_rescan(self):
+        subject, body = self.compose("failure", "read_rejected", "success")
+        self.assertIn("阅读接口拒绝", subject)
+        self.assertIn("无需立即重新扫码", body)
+        self.assertNotIn("重新登录及恢复步骤", body)
 
     def test_storage_failure(self):
         subject, body = self.compose("failure", "renewed", "failure")
