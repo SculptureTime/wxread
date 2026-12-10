@@ -6,8 +6,8 @@ concurrency:
 
 on:
   schedule:
-    # 每天北京时间 06:00 触发，随机等待后开始当天任务
-    - cron: '0 22 * * *'
+    # 每天北京时间 06:07 触发，避开整点调度高峰
+    - cron: '7 22 * * *'
   workflow_dispatch:  # 手动触发
     inputs:
       verify_only:
