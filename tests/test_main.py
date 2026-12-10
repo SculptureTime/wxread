@@ -104,12 +104,34 @@ class MainFlowTest(unittest.TestCase):
         main = self.load_main(READ_NUM="1")
         with patch.object(main, "refresh_cookie", return_value=True), \
                 patch.object(main.requests, "post", return_value=FakeResponse({}, status=401)), \
+                patch.object(main.requests, "get", return_value=FakeResponse({"errCode": -2012})), \
                 patch.object(main.time, "sleep"):
             with self.assertRaises(RuntimeError):
                 main.main()
         result = self.outputs()
-        self.assertEqual(result.get("failure_stage"), "登录续期")
+        self.assertEqual(result.get("failure_stage"), "阅读接口登录校验")
         self.assertEqual(result.get("session_status"), "login_rejected")
+
+    def test_read_rejected_but_probe_accepted(self):
+        main = self.load_main(READ_NUM="1")
+        with patch.object(main, "refresh_cookie", return_value=True), \
+                patch.object(main.requests, "post", return_value=FakeResponse({"errCode": -2012})) as post, \
+                patch.object(main.requests, "get", return_value=FakeResponse({"books": []})) as get, \
+                patch.object(main.COOKIE_STATE, "invalidate") as invalidate:
+            with self.assertRaises(RuntimeError):
+                main.main()
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(get.call_count, 1)
+        invalidate.assert_not_called()
+        result = self.outputs()
+        self.assertEqual(result.get("session_status"), "read_rejected")
+        self.assertIn("只读会话检查正常", result.get("error_summary", ""))
+        self.assertNotIn("abc123", result.get("error_summary", ""))
+
+    def test_probe_unexpected_response_is_unknown(self):
+        main = self.load_main()
+        with patch.object(main.requests, "get", return_value=FakeResponse({"unexpected": 1})):
+            self.assertEqual(main.probe_readonly_session()[0], "unknown")
 
     def test_non_json_response_records_stage(self):
         main = self.load_main(READ_NUM="1")

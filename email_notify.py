@@ -39,7 +39,9 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
     if mode == "mail":
         title = "邮件连通性测试"
     elif login_rejected:
-        title = "登录被拒绝，请重新扫码"
+        title = "登录被拒绝，请检查项目凭证"
+    elif session == "read_rejected":
+        title = "阅读接口拒绝，登录状态需核实"
     elif status == "success":
         title = "任务成功"
     elif status == "cancelled":
@@ -48,7 +50,7 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
         title = "任务失败"
     subject = f"[微信读书] {title} - {now:%Y-%m-%d}"
     modes = {"verify": "配置验证", "session": "登录会话验证", "normal": "日常任务", "mail": "邮件测试", "reminder": "阅读提醒、登录检查与只读报告"}
-    sessions = {"login_rejected": "服务端拒绝登录", "renewed": "服务端返回了续期凭证",
+    sessions = {"login_rejected": "服务端拒绝当前项目登录凭证", "read_rejected": "阅读接口拒绝，未证实整个会话失效", "renewed": "服务端返回了续期凭证",
                 "unconfirmed": "续期未确认（可能是网络或登录问题）"}
     statuses = {"success": "成功", "failure": "失败", "cancelled": "取消", "skipped": "未执行"}
     storages = {"success": "成功", "failure": "失败", "skipped": "未配置，已跳过", "cancelled": "未完成"}
@@ -102,7 +104,9 @@ def compose(status, session, storage, mode, repo, run_id, ref, now=None, started
     body.append("本次独立阅读时长：官方接口未提供按任务归因的统计，无法确认（窗口增量仅供参照）。")
     if status == "success" and mode in ("normal", "reminder"):
         body.append("任务执行成功不等于阅读时长已由平台确认，请以官方统计为准。")
-    if login_rejected or (status != "success" and session == "unconfirmed"):
+    if session == "read_rejected":
+        body += ["", "阅读接口已拒绝请求，程序已停止；请先查看失败原因中的只读会话诊断。浏览器正常时无需立即重新扫码。"]
+    elif login_rejected or (status != "success" and session == "unconfirmed"):
         body += [
             "",
             "重新登录及恢复步骤（若只是网络异常，请先查看日志，不必立即重登）：",

@@ -7,6 +7,8 @@ import time
 import random
 import logging
 import hashlib
+import hmac
+from http.cookies import SimpleCookie, CookieError
 from datetime import datetime, timedelta
 import requests
 import urllib.parse
@@ -58,6 +60,10 @@ SYNCKEY_REPAIR_LIMIT = 3
 SYNCKEY_REPAIR_DELAY = 5
 AUTH_ERROR_CODES = {-2012, -2013}
 COOKIE_RENEW_INTERVAL_SECONDS = 45 * 60
+SESSION_PROBE_URL = "https://weread.qq.com/api/user/notebook"
+# Run-local HMAC key: fingerprints can be compared within a run only.
+DIAG_KEY = os.urandom(32)
+DIAG = {"cookie_updates": set(), "changed_cookies": set(), "sent_key": "unknown", "renewed": 0}
 # 每轮阅读预计计入 30 秒；每 5 轮校准一次；次数上限由 MAX_READ_NUM 控制
 SECONDS_PER_ROUND = 30
 CHECK_EVERY = 5
@@ -115,6 +121,94 @@ def report_session_status(status):
     write_output("session_status", status)
 
 
+def cookie_fingerprint(value):
+    if not value:
+        return "missing"
+    return hmac.new(DIAG_KEY, str(value).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+
+
+def cookie_snapshot():
+    expiry = COOKIE_STATE.expiries.get("wr_skey")
+    remaining = "未知" if expiry is None else f"{int(expiry - time.time())}秒"
+    return f"wr_skey指纹={cookie_fingerprint(cookies.get('wr_skey'))}, 有效期剩余={remaining}"
+
+
+def observe_cookie_response(response, source):
+    """Observe only; do not alter the reading request or accept new credentials here."""
+    observed = {}
+    for item in getattr(response, "cookies", ()):
+        # Only log well-known cookie names; never log values or response bodies.
+        if item.name in {"wr_skey", "wr_rt", "wr_vid", "wr_gid", "wr_localvid", "wr_name", "wr_avatar", "RK", "ptcz"}:
+            observed[item.name] = item.value
+    if source != "renewal":
+        DIAG["cookie_updates"].update(observed)
+        DIAG["changed_cookies"].update(name for name, value in observed.items() if value != cookies.get(name))
+    if observed:
+        logging.info("会话诊断 [%s] Set-Cookie字段=%s; 与当前值不同=%s", source,
+                     ",".join(sorted(observed)),
+                     ",".join(sorted(name for name, value in observed.items() if value != cookies.get(name))) or "无")
+    if source == "read":
+        DIAG["sent_key"] = "unknown"
+        prepared = getattr(response, "request", None)
+        if prepared is not None:
+            try:
+                parsed = SimpleCookie()
+                parsed.load(prepared.headers.get("Cookie", ""))
+                key = parsed.get("wr_skey")
+                DIAG["sent_key"] = cookie_fingerprint(key.value if key else None)
+            except (CookieError, ValueError, AttributeError):
+                pass
+        expected = cookie_fingerprint(cookies.get("wr_skey"))
+        if DIAG["sent_key"] != "unknown" and DIAG["sent_key"] != expected:
+            logging.warning("会话诊断：实际发送的密钥与内存密钥不一致（仅指纹）")
+
+
+def probe_readonly_session():
+    """One independent, read-only check; no renewal or reading retry."""
+    try:
+        response = requests.get(SESSION_PROBE_URL, headers=headers, cookies=dict(cookies),
+                                timeout=REQUEST_TIMEOUT, allow_redirects=False)
+        observe_cookie_response(response, "probe")
+        if response.status_code in (401, 403):
+            return "rejected", f"HTTP {response.status_code}"
+        if not 200 <= response.status_code < 300:
+            return "unknown", f"HTTP {response.status_code}"
+        try:
+            payload = response.json()
+        except ValueError:
+            return "unknown", "非JSON响应"
+        if isinstance(payload, dict):
+            code = payload.get("errCode", payload.get("errcode"))
+            if str(code) in {str(x) for x in AUTH_ERROR_CODES}:
+                return "rejected", f"错误码 {int(code)}"
+            if code in (None, 0, "0") and isinstance(payload.get("books"), list):
+                return "accepted", "返回个人笔记列表结构"
+        return "unknown", "返回结构未确认"
+    except requests.RequestException as exc:
+        return "unknown", type(exc).__name__
+
+
+def stop_read_rejected(http_status, error_code=None):
+    """Stop on explicit rejection; distinguish a read rejection from a session rejection."""
+    result, detail = probe_readonly_session()
+    label = {"accepted": "只读会话检查正常", "rejected": "只读会话检查也被拒绝",
+             "unknown": "只读会话检查未确认"}[result]
+    code = str(error_code) if str(error_code) in {str(x) for x in AUTH_ERROR_CODES} else "无"
+    expected = cookie_fingerprint(cookies.get("wr_skey"))
+    sent = DIAG["sent_key"]
+    summary = (f"阅读接口拒绝（HTTP {http_status}, 错误码 {code}）；{label}（{detail}）；"
+               f"续期成功次数={DIAG['renewed']}；"
+               f"普通接口变更Cookie={','.join(sorted(DIAG['changed_cookies'])) or '无'}；"
+               f"内存/发送密钥指纹={expected}/{sent}。")
+    logging.warning("会话诊断：%s；%s", summary, cookie_snapshot())
+    if result == "rejected":
+        report_session_status("login_rejected")
+        COOKIE_STATE.invalidate()
+    else:
+        report_session_status("read_rejected")
+    raise report_failure("阅读接口登录校验", summary)
+
+
 def renew_session():
     """Accept normal server-issued cookie updates; never bypass login rejection."""
     for cookie_data in COOKIE_DATA_VARIANTS:
@@ -127,6 +221,7 @@ def renew_session():
                 timeout=REQUEST_TIMEOUT,
                 allow_redirects=False,
             )
+            observe_cookie_response(response, "renewal")
             if response.status_code in (401, 403):
                 logging.warning("续期接口拒绝登录，停止续期尝试。")
                 stop_login_expired()
@@ -139,7 +234,10 @@ def renew_session():
                 if str(err_code) in {str(code) for code in AUTH_ERROR_CODES}:
                     logging.warning("续期接口返回登录失效，停止任务。")
                     stop_login_expired()
+            before = cookie_fingerprint(cookies.get('wr_skey'))
             if COOKIE_STATE.accept_renewal(response):
+                DIAG['renewed'] += 1
+                logging.info("会话诊断：续期前指纹=%s；续期后 %s；本地保存=%s", before, cookie_snapshot(), COOKIE_STATE.saved)
                 report_session_status('renewed')
                 return True
         except requests.RequestException as exc:
@@ -163,6 +261,7 @@ def fix_no_synckey(book_id=None):
         data=json.dumps({"bookIds":[book_id or "3300060341"]}, separators=(',', ':')),
         timeout=REQUEST_TIMEOUT,
     )
+    observe_cookie_response(response, "chapterInfos")
     response.raise_for_status()
 
 
@@ -346,8 +445,9 @@ def read_once(payload, index, planned_rounds, last_time, refresh_print):
     except requests.RequestException as exc:
         raise report_failure("阅读上报", f"阅读请求失败：{exc}") from exc
 
+    observe_cookie_response(response, "read")
     if response.status_code in (401, 403):
-        stop_login_expired()
+        stop_read_rejected(response.status_code)
 
     try:
         res_data = response.json()
@@ -364,6 +464,8 @@ def main():
     refresh_print = setup_logging()
 
     COOKIE_STATE.load()
+    DIAG.update(cookie_updates=set(), changed_cookies=set(), sent_key="unknown", renewed=0)
+    logging.info("会话诊断：启动 %s", cookie_snapshot())
 
     # renewal 失败不等于当前阅读会话已失效；启动时刷新失败也继续尝试阅读。
     refresh_cookie(strict=False)
@@ -488,7 +590,7 @@ def main():
             )
 
             if str(err_code) in {str(code) for code in AUTH_ERROR_CODES}:
-                stop_login_expired()
+                stop_read_rejected(response.status_code, err_code)
 
             # Unknown failures are not evidence of expired credentials.
             read_fail_attempts += 1
