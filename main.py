@@ -57,6 +57,7 @@ REQUEST_TIMEOUT = (10, 30)
 SYNCKEY_REPAIR_LIMIT = 3
 SYNCKEY_REPAIR_DELAY = 5
 AUTH_ERROR_CODES = {-2012, -2013}
+COOKIE_RENEW_INTERVAL_SECONDS = 45 * 60
 # 每轮阅读预计计入 30 秒；每 5 轮校准一次；次数上限由 MAX_READ_NUM 控制
 SECONDS_PER_ROUND = 30
 CHECK_EVERY = 5
@@ -129,6 +130,15 @@ def renew_session():
             if response.status_code in (401, 403):
                 logging.warning("续期接口拒绝登录，停止续期尝试。")
                 stop_login_expired()
+            try:
+                renewal_data = response.json()
+            except ValueError:
+                renewal_data = None
+            if isinstance(renewal_data, dict):
+                err_code = renewal_data.get('errCode') or renewal_data.get('errcode')
+                if str(err_code) in {str(code) for code in AUTH_ERROR_CODES}:
+                    logging.warning("续期接口返回登录失效，停止任务。")
+                    stop_login_expired()
             if COOKIE_STATE.accept_renewal(response):
                 report_session_status('renewed')
                 return True
@@ -357,6 +367,7 @@ def main():
 
     # renewal 失败不等于当前阅读会话已失效；启动时刷新失败也继续尝试阅读。
     refresh_cookie(strict=False)
+    next_cookie_renewal = time.monotonic() + COOKIE_RENEW_INTERVAL_SECONDS
 
     target_seconds = DAILY_TARGET_MINUTES * 60
     today_seconds = None
@@ -406,6 +417,12 @@ def main():
     logging.info("一共需要阅读 %d 次。", planned_rounds)
 
     while index <= planned_rounds:
+        # 使用单调时钟；续期与主请求串行，避免并发修改 Cookie。
+        if time.monotonic() >= next_cookie_renewal:
+            logging.info("运行中定时续期：距离上次续期尝试已满 45 分钟。")
+            refresh_cookie(strict=True)
+            next_cookie_renewal = time.monotonic() + COOKIE_RENEW_INTERVAL_SECONDS
+
         if not PIN_BOOK and not selected_id:
             payload['b'] = random.choice(book)
             payload['c'] = random.choice(chapter)
