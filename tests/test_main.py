@@ -116,7 +116,7 @@ class MainFlowTest(unittest.TestCase):
         main = self.load_main(READ_NUM="1")
         with patch.object(main, "refresh_cookie", return_value=True), \
                 patch.object(main.requests, "post", return_value=FakeResponse({"errCode": -2012})) as post, \
-                patch.object(main.requests, "get", return_value=FakeResponse({"books": []})) as get, \
+                patch.object(main.requests, "get", return_value=FakeResponse({"books": [{"bookId": "123"}]})) as get, \
                 patch.object(main.COOKIE_STATE, "invalidate") as invalidate:
             with self.assertRaises(RuntimeError):
                 main.main()
@@ -131,6 +131,8 @@ class MainFlowTest(unittest.TestCase):
     def test_probe_unexpected_response_is_unknown(self):
         main = self.load_main()
         with patch.object(main.requests, "get", return_value=FakeResponse({"unexpected": 1})):
+            self.assertEqual(main.probe_readonly_session()[0], "unknown")
+        with patch.object(main.requests, "get", return_value=FakeResponse({"books": []})):
             self.assertEqual(main.probe_readonly_session()[0], "unknown")
 
     def test_non_json_response_records_stage(self):

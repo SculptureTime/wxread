@@ -140,7 +140,7 @@ def observe_cookie_response(response, source):
         # Only log well-known cookie names; never log values or response bodies.
         if item.name in {"wr_skey", "wr_rt", "wr_vid", "wr_gid", "wr_localvid", "wr_name", "wr_avatar", "RK", "ptcz"}:
             observed[item.name] = item.value
-    if source != "renewal":
+    if source in ("read", "chapterInfos"):
         DIAG["cookie_updates"].update(observed)
         DIAG["changed_cookies"].update(name for name, value in observed.items() if value != cookies.get(name))
     if observed:
@@ -181,8 +181,11 @@ def probe_readonly_session():
             code = payload.get("errCode", payload.get("errcode"))
             if str(code) in {str(x) for x in AUTH_ERROR_CODES}:
                 return "rejected", f"错误码 {int(code)}"
-            if code in (None, 0, "0") and isinstance(payload.get("books"), list):
-                return "accepted", "返回个人笔记列表结构"
+            if code in (None, 0, "0") and isinstance(payload.get("books"), list) and payload["books"]:
+                return "accepted", "返回非空个人笔记列表"
+            # An empty list can also be returned without authentication.
+            if code in (None, 0, "0") and payload.get("books") == []:
+                return "unknown", "空列表无法证明已登录"
         return "unknown", "返回结构未确认"
     except requests.RequestException as exc:
         return "unknown", type(exc).__name__
@@ -197,7 +200,7 @@ def stop_read_rejected(http_status, error_code=None):
     expected = cookie_fingerprint(cookies.get("wr_skey"))
     sent = DIAG["sent_key"]
     summary = (f"阅读接口拒绝（HTTP {http_status}, 错误码 {code}）；{label}（{detail}）；"
-               f"续期成功次数={DIAG['renewed']}；"
+               f"请求轮次={DIAG.get('round', 0)}；运行={int(time.monotonic() - DIAG.get('started', time.monotonic()))}秒；续期成功次数={DIAG['renewed']}；"
                f"普通接口变更Cookie={','.join(sorted(DIAG['changed_cookies'])) or '无'}；"
                f"内存/发送密钥指纹={expected}/{sent}。")
     logging.warning("会话诊断：%s；%s", summary, cookie_snapshot())
@@ -445,6 +448,7 @@ def read_once(payload, index, planned_rounds, last_time, refresh_print):
     except requests.RequestException as exc:
         raise report_failure("阅读上报", f"阅读请求失败：{exc}") from exc
 
+    DIAG["round"] = index
     observe_cookie_response(response, "read")
     if response.status_code in (401, 403):
         stop_read_rejected(response.status_code)
@@ -464,7 +468,7 @@ def main():
     refresh_print = setup_logging()
 
     COOKIE_STATE.load()
-    DIAG.update(cookie_updates=set(), changed_cookies=set(), sent_key="unknown", renewed=0)
+    DIAG.update(cookie_updates=set(), changed_cookies=set(), sent_key="unknown", renewed=0, started=time.monotonic(), round=0)
     logging.info("会话诊断：启动 %s", cookie_snapshot())
 
     # renewal 失败不等于当前阅读会话已失效；启动时刷新失败也继续尝试阅读。
