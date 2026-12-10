@@ -1,11 +1,5 @@
 name: Notification regression
 on:
-  push:
-    branches: [fix/cookie-session]
-    paths:
-      - '.github/workflows/deploy.yml'
-      - '*.py'
-      - 'tests/*.py'
   workflow_dispatch:
 permissions:
   contents: read
